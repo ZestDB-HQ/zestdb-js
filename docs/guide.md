@@ -1,0 +1,278 @@
+# Guide
+
+This guide walks through the `zestdb-js` package. Every function, class and error is listed in the [API reference](api.md). For the server itself (commands, configuration, protocol), see the [ZestDB documentation](https://github.com/ZestDB-HQ/ZestDB/tree/main/docs).
+
+- [Installing](#installing)
+- [Connecting](#connecting)
+- [Keys and values](#keys-and-values)
+- [Expiration](#expiration)
+- [Atomic operations](#atomic-operations)
+- [Pattern commands](#pattern-commands)
+- [Lua functions](#lua-functions)
+- [Pipelines](#pipelines)
+- [Administration](#administration)
+- [Errors](#errors)
+- [Connections and concurrency](#connections-and-concurrency)
+- [Replication](#replication)
+- [Coming from zestdb-py](#coming-from-zestdb-py)
+
+## Installing
+
+The package is published on npm as `zestdb-js`. It needs Node.js 22.18 or later, has no dependencies, and ships its TypeScript types. It is an ES module.
+
+```bash
+npm install zestdb-js
+```
+
+## Connecting
+
+`connect()` opens the TCP connection, runs the TLS handshake if asked, authenticates, and resolves a ready `Client`. Close it with `close()`, or let `await using` (Node.js 24) close it at the end of the block.
+
+```js
+import * as zestdb from "zestdb-js";
+
+await using client = await zestdb.connect("db.example.com", {
+  username: "bob",
+  password: "s3cret",
+  tls: true,
+  cert: "/etc/zestdb/ca.pem",
+});
+await client.set("greeting", "hello");
+```
+
+On Node.js 22, close the client yourself:
+
+```js
+const client = await zestdb.connect("localhost", { username: "bob", password: "s3cret" });
+try {
+  await client.set("greeting", "hello");
+} finally {
+  await client.close();
+}
+```
+
+- `host` defaults to `"localhost"` (pass `undefined` to use it) and `port` to `7321`. Every other setting goes in the options object.
+- The password is never sent as is: the client sends `sha256(username + password)`.
+- `tls: true` encrypts the connection; the server must run with `useSSL: true`. With `cert`, the server certificate is checked against that PEM file, host name included.
+
+The client emits an `InsecureConnectionWarning` process warning when the connection is not safe on an untrusted network:
+
+| Settings | What happens |
+| --- | --- |
+| `tls: false` | Plain TCP. The authentication token travels in clear and could be replayed: a warning on each `connect()`. |
+| `tls: true`, no `cert` | Encrypted, but the certificate is not checked: a warning. |
+| `tls: true`, `cert: "ca.pem"` | Encrypted and checked. No warning. |
+
+Node.js prints process warnings on stderr. To react to them, or to see which ones are emitted, listen for them:
+
+```js
+process.on("warning", (warning) => {
+  if (warning instanceof zestdb.InsecureConnectionWarning) {
+    // ...
+  }
+});
+```
+
+For local development, `node --no-warnings` stops Node.js from printing them.
+
+## Keys and values
+
+```js
+await client.set("user:1", { name: "Bob", tags: ["admin"] });
+await client.get("user:1");                 // { name: 'Bob', tags: ['admin'] }
+await client.get("missing");                // null
+await client.get("missing", { default: 0 }); // 0
+await client.exists("user:1");              // true
+await client.delete("user:1");              // true: the key existed
+```
+
+- A key is a non-empty string without whitespace, at most `MaxKeySize` bytes (256 at most). A key with whitespace rejects with a `RangeError` before anything is sent.
+- A string value is stored as is. Any other value (object, array, number, boolean, `null`) is stored as JSON.
+- On reading, stored text that is valid JSON comes back decoded, and any other text comes back as a string. So `set("n", "42")` then `get("n")` gives `42`, a number.
+- `get(key, { raw: true })` returns the stored text exactly, without decoding. Use it when the difference matters: a stored `"null"` otherwise reads as `null`, like a missing key.
+- An empty string is refused with `EmptyValueError`.
+
+## Expiration
+
+```js
+await client.set("session:42", "token", { ttl: 3600 });          // expires in one hour
+await client.set("report", "...", { ttl: 5 * 60 });
+await client.set("promo", "on", { expireAt: new Date("2027-01-01T00:00:00Z") });
+
+await client.ttl("session:42");    // seconds left, rounded up
+await client.expire("user:1", 60); // false if the key does not exist
+await client.persist("user:1");    // remove the TTL
+```
+
+`ttl()` returns `TTL_PERSISTENT` (-1) for a key without a TTL and `TTL_MISSING` (-2) for a missing key. Durations are whole seconds; absolute dates are milliseconds since the epoch or a `Date`.
+
+## Atomic operations
+
+Each runs under the server shard's lock, so concurrent clients never lose an update.
+
+```js
+await client.incr("visits");          // 1: a missing key counts as 0
+await client.incr("visits", 10);      // 11
+await client.decr("stock:42");
+
+if (await client.setnx("lock:job", "worker-1")) {   // true only if the key was absent
+  // ...
+}
+
+await client.set("balance", "100");
+await client.cas("balance", "100", "80");  // true: replaced
+await client.cas("balance", "100", "60");  // false: the value is now "80"
+```
+
+`cas` compares the stored text byte for byte, so `expected` must be a string. `incr` and `decr` keep the key's TTL. They take a number or a `bigint` amount and resolve a number, so results beyond `Number.MAX_SAFE_INTEGER` lose precision.
+
+## Pattern commands
+
+`count`, `keys`, `getBy`, `setBy` and `deleteBy` select keys with a `Match` rule and a pattern (which cannot hold whitespace):
+
+| Match | Selects keys that |
+| --- | --- |
+| `Match.PREFIX` | start with the pattern |
+| `Match.SUFFIX` | end with the pattern |
+| `Match.CONTAINS` | contain the pattern |
+| `Match.REGEX` | match the ECMAScript regex, whole key, no back-references |
+
+```js
+import { Match } from "zestdb-js";
+
+await client.count();                                       // every live key
+await client.count(Match.PREFIX, "user:");
+await client.keys(Match.PREFIX, "user:", { limit: 100 });   // the 100 smallest, sorted
+await client.keys(null, null, { limit: 10 });               // the 10 smallest keys of all
+await client.getBy(Match.PREFIX, "user:");                  // { 'user:1': {...}, 'user:2': {...} }
+await client.setBy(Match.SUFFIX, ":status", "paid");        // how many keys changed
+await client.deleteBy(Match.REGEX, "^tmp:[0-9]+$");         // how many keys were deleted
+```
+
+## Lua functions
+
+`call()` runs a function that a Lua script registered on the server, and decodes its result like `get()`. Each argument is sent as a string; non-string arguments are converted to JSON first.
+
+```js
+await client.call("transfer", "alice", "bob", 20);
+```
+
+A failing function rejects with `ScriptError`, `TriggerRejectedError` or `ScriptLimitExceededError`, with the Lua message in `.message`. Loading and listing scripts is done through `client.admin` (see [Administration](#administration)).
+
+## Pipelines
+
+A pipeline queues commands and sends them in one frame: one round trip, and one WAL write on the server. It is not a transaction: each command succeeds or fails on its own.
+
+```js
+const p = client.pipeline();
+p.set("a", "1").incr("a").get("a").setnx("a", "x");
+await p.execute();        // [null, 2, 2, false]
+```
+
+- Every command method of the client (and of `pipeline.admin`) is available. Arguments are checked when the command is queued, and a bad one throws at once; the method returns the pipeline, so calls chain.
+- `execute()` resolves one result per command, converted as the client would. The queue is then empty.
+- By default `execute()` rejects with the first error, with every result in its `.results` property. With `client.pipeline({ raiseOnError: false })`, failed commands appear in the list as errors instead.
+- `pipeline.length` is the number of queued commands, and `pipeline.reset()` empties the queue. With `using p = client.pipeline()` (Node.js 24), a queue left unexecuted at the end of the block is discarded: nothing is sent.
+
+## Administration
+
+Commands that need the `admin` role live under `client.admin`. They share the client's connection; a user without the role gets `PermissionDeniedError` on the first call.
+
+```js
+import { readFile } from "node:fs/promises";
+import { ConfigParam, Role } from "zestdb-js";
+
+const admin = client.admin;
+
+await admin.userAdd("carol", "n3w-pass", Role.READ);
+await admin.userRole("carol", Role.WRITE);
+await admin.users();                     // [{ name: 'bob', role: 'admin' }, ...]
+
+await admin.scriptLoad("bank", await readFile("bank.lua", "utf8"));
+await admin.scripts();                   // { scripts: ['bank'], functions: [...], triggers: [...] }
+
+await admin.setConfig(ConfigParam.CACHE_SIZE, 500);
+await admin.getConfig();
+
+await admin.save();
+await admin.listSaves();                 // archive names, oldest first
+```
+
+`userAdd` and `userPasswd` send the password inside the command, so they warn when the connection has no TLS. `restore()` replaces the whole database with an archive: everything written since that archive is lost.
+
+## Errors
+
+Every non-zero return code rejects with a subclass of `ZestError`, grouped in families by the hundreds of the code. Catch broadly or precisely:
+
+```js
+try {
+  await client.incr("name");
+} catch (err) {
+  if (err instanceof zestdb.NotAnIntegerError) {
+    // 205: the value is not an integer
+  } else if (err instanceof zestdb.DataError) {
+    // any other 2xx error
+  } else if (err instanceof zestdb.ZestError) {
+    console.log(err.code, err.command, err.message);
+  } else {
+    throw err;
+  }
+}
+```
+
+| Family | Codes | Examples |
+| --- | --- | --- |
+| `RequestError` | 1xx | `InvalidRegexError`, `PayloadTooLargeError` |
+| `DataError` | 2xx | `KeyNotFoundError`, `ValueTooLargeError` |
+| `AccessError` | 3xx | `AuthenticationError`, `PermissionDeniedError`, `RateLimitedError` |
+| `ConfigError` | 4xx | `UnknownConfigParamError` |
+| `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
+| `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
+
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get` and `false` for `delete`, `expire`, `expireat` and `persist`; a refused `setnx` or `cas` gives `false`.
+
+`err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
+
+Network failures reject with `ConnectionError`, with the subclasses `TLSError` and `TimeoutError`. `err.retryable` is `true` for these and for `RateLimitedError`.
+
+Invalid arguments are caught before anything is sent: a wrong type gives a `TypeError`, a wrong value (a key with whitespace, a negative TTL, an unknown `Match`) a `RangeError`.
+
+To send a command the client does not cover yet, `client.executeCommand("...")` resolves the raw `Reply` without rejecting on its code.
+
+## Connections and concurrency
+
+- A `Client` holds one TCP connection. Calls made at the same time, for example with `Promise.all`, are sent one after the other, in call order. To run commands in parallel, open several clients.
+- `timeout` (5 s by default) bounds the wait for each reply; `connectTimeout` bounds the connection, TLS handshake and authentication. Both are in seconds; `null` waits forever.
+- The server closes idle connections after its `IdleTimeout` (300 s by default). With `retryOnDisconnect: true` (the default), the client notices this before sending and reconnects. A request is never sent twice: if the connection drops after a request left, the client rejects with `ConnectionError` instead of replaying it, since replaying an `incr` would count it twice.
+- An open client keeps the Node.js process running. Close it when you are done.
+
+## Replication
+
+Replication is set up in the server's `config.yaml`, not through the client. The client exposes its state:
+
+```js
+const info = await client.info();
+info.replication;          // { role: 'primary', nextSeq: 1500, historyId: '...', replicas: 1, ... }
+
+await zestdb.replicationLag(primaryClient, replicaClient);   // writes the replica still has to apply
+```
+
+`client.admin.userAdd("repl", "...", Role.REPLICA)` creates the user a replica authenticates with. A write, `call` or `restore` sent to a replica rejects with `ReplicaReadOnlyError`.
+
+## Coming from zestdb-py
+
+The two clients have the same commands, errors and behavior. What changes follows JavaScript conventions:
+
+| zestdb-py | zestdb-js |
+| --- | --- |
+| `client.get_by(...)`, `e.affected_rows` | `client.getBy(...)`, `e.affectedRows` (camelCase everywhere) |
+| `client.set("k", "v", ttl=60)` | `await client.set("k", "v", { ttl: 60 })` |
+| `None` | `null` |
+| `ttl=datetime.timedelta(minutes=5)` | `{ ttl: 300 }`: whole seconds only |
+| `expire_at=datetime(..., tzinfo=UTC)` | `{ expireAt: new Date(...) }` or milliseconds |
+| `ValueError` | `RangeError` |
+| `with zestdb.connect(...) as client:` | `await using client = await zestdb.connect(...)` |
+| `len(pipeline)` | `pipeline.length` |
+| `warnings.filterwarnings(...)` | `process.on("warning", ...)` or `node --no-warnings` |
+| `zestdb.__version__` | `zestdb.version` |
+| A client shared between threads | Concurrent calls on one client run in call order |
