@@ -1,0 +1,296 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import * as zestdb from "../src/index.ts";
+import { buildFrame, parseReplies } from "../src/protocol.ts";
+import { FakeServer, PASSWORD, USER, reply } from "./fake-server.ts";
+
+// --- protocol ------------------------------------------------------------------------------------
+
+describe("protocol", () => {
+  test("frame layout", () => {
+    assert.deepEqual(buildFrame(["get a"]), Buffer.from("\x00\x00\x00\x09\x00\x00\x00\x05get a", "latin1"));
+  });
+
+  test("quote escapes backslash and quote", () => {
+    assert.equal(zestdb.quote('a "b" \\c'), '"a \\"b\\" \\\\c"');
+  });
+
+  test("token is sha256 of username and password", () => {
+    assert.equal(zestdb.token("bob", "bob"), createHash("sha256").update("bobbob").digest("hex"));
+  });
+
+  test("parseReplies waits for every reply", () => {
+    const first = reply(0, "a", 1);
+    assert.equal(parseReplies(Buffer.from(first + "\r\n\r\n"), 2), null);
+    const replies = parseReplies(Buffer.from(first + "\r\n\r\n" + reply(200) + "\n"), 2);
+    assert.deepEqual(
+      replies?.map((r) => r.code),
+      [0, 200],
+    );
+  });
+
+  test("parseReplies does not split inside embedded JSON", () => {
+    // An embedded JSON value may hold "}\n" and "\r\n\r\n"; splitting on separators would break it
+    const tricky = '{"a": "x",\r\n\r\n "b": {}\n}';
+    const replies = parseReplies(Buffer.from(reply(0, tricky, 1) + "\r\n\r\n" + reply(0, "ok", 1) + "\n"), 2)!;
+    assert.deepEqual(replies[0]!.response, { a: "x", b: {} });
+    assert.equal(replies[0]!.rawResponse, tricky);
+    assert.equal(replies[1]!.response, "ok");
+  });
+
+  test("parseReplies handles braces inside strings", () => {
+    const replies = parseReplies(Buffer.from(reply(0, 'a "}" \\ {', 1) + "\n"), 1)!;
+    assert.equal(replies[0]!.response, 'a "}" \\ {');
+  });
+
+  test("parseReplies rejects extra replies", () => {
+    assert.throws(() => parseReplies(Buffer.from(reply() + "\n" + reply() + "\n"), 1), zestdb.ProtocolError);
+  });
+});
+
+// --- errors --------------------------------------------------------------------------------------
+
+describe("errors", () => {
+  test("error classes", () => {
+    assert.equal(zestdb.errorForCode(207), zestdb.KeyExistsError);
+    assert.equal(zestdb.errorForCode(299), zestdb.DataError); // unknown code: its family
+    assert.equal(zestdb.errorForCode(999), zestdb.ZestError);
+    const timeout = new zestdb.TimeoutError("x");
+    assert.ok(timeout instanceof zestdb.ConnectionError && timeout instanceof Error);
+    assert.ok(timeout.retryable && !new zestdb.KeyExistsError().retryable);
+  });
+
+  test("message holds the Lua message; toString and stack describe the error", () => {
+    const err = new zestdb.NotAnIntegerError("", { code: 205, command: "incr text 1" });
+    assert.equal(err.message, "");
+    assert.equal(err.name, "NotAnIntegerError");
+    assert.equal(String(err), "NotAnIntegerError: code 205, command: incr text 1");
+    assert.ok(err.stack!.startsWith("NotAnIntegerError: code 205, command: incr text 1"));
+  });
+});
+
+// --- client against the fake server --------------------------------------------------------------
+
+let server: FakeServer;
+let client: zestdb.Client;
+
+function open(options: Partial<zestdb.ConnectOptions> = {}): Promise<zestdb.Client> {
+  return zestdb.connect("127.0.0.1", { port: server.port, username: USER, password: PASSWORD, ...options });
+}
+
+beforeEach(async () => {
+  server = await FakeServer.start();
+  client = await open();
+});
+
+afterEach(async () => {
+  await client.close();
+  await server.close();
+});
+
+describe("client", () => {
+  test("connect warns without TLS", async () => {
+    const warnings: Error[] = [];
+    const listener = (w: Error): number => warnings.push(w);
+    process.on("warning", listener);
+    try {
+      await (await open()).close();
+      await sleep(0); // warnings are emitted on the next tick
+    } finally {
+      process.off("warning", listener);
+    }
+    assert.ok(warnings.some((w) => w instanceof zestdb.InsecureConnectionWarning));
+  });
+
+  test("wrong password rejects with AuthenticationError", async () => {
+    await assert.rejects(open({ password: "wrong" }), (err: zestdb.ZestError) => {
+      assert.ok(err instanceof zestdb.AuthenticationError);
+      assert.equal(err.code, 300);
+      return true;
+    });
+  });
+
+  test("connection refused rejects with ConnectionError", async () => {
+    await assert.rejects(
+      zestdb.connect("127.0.0.1", { port: 1, username: USER, password: PASSWORD, connectTimeout: 1 }),
+      zestdb.ConnectionError,
+    );
+  });
+
+  test("invalid connect arguments", async () => {
+    await assert.rejects(open({ username: "bad.name" }), RangeError);
+    await assert.rejects(open({ port: 70000 }), RangeError);
+  });
+
+  test("values round trip", async () => {
+    const text = 'a "quoted" \\ value with spaces';
+    await client.set("k", text);
+    assert.equal(await client.get("k"), text);
+    await client.set("user:1", { name: "Bob", tags: [1, 2] });
+    assert.deepEqual(await client.get("user:1"), { name: "Bob", tags: [1, 2] });
+    await client.set("n", "42");
+    assert.equal(await client.get("n"), 42); // stored text that is JSON comes back decoded
+    assert.equal(await client.get("n", { raw: true }), "42");
+  });
+
+  test("raw returns the exact stored text", async () => {
+    await client.set("doc", '{ "a" :  1 }');
+    assert.deepEqual(await client.get("doc"), { a: 1 });
+    assert.equal(await client.get("doc", { raw: true }), '{ "a" :  1 }');
+  });
+
+  test("missing key", async () => {
+    assert.equal(await client.get("absent"), null);
+    assert.equal(await client.get("absent", { default: "?" }), "?");
+    assert.equal(await client.delete("absent"), false);
+    assert.equal(await client.exists("absent"), false);
+  });
+
+  test("atomic commands", async () => {
+    assert.equal(await client.setnx("lock", "me"), true);
+    assert.equal(await client.setnx("lock", "you"), false);
+    await client.set("balance", "100");
+    assert.equal(await client.cas("balance", "100", "80"), true);
+    assert.equal(await client.cas("balance", "100", "60"), false);
+    assert.equal(await client.incr("visits"), 1);
+    assert.equal(await client.incr("visits", 5), 6);
+    assert.equal(await client.decr("visits"), 5);
+    await assert.rejects(client.cas("balance", 80 as unknown as string, "1"), TypeError);
+  });
+
+  test("TTL forms build the right command", async () => {
+    await client.set("a", "1", { ttl: 2 });
+    const when = new Date(Date.UTC(2030, 0, 1));
+    await client.set("b", "1", { expireAt: when });
+    assert.deepEqual(server.commands.slice(-2), ['setex a 2 "1"', `setexat b ${when.getTime()} "1"`]);
+    await assert.rejects(client.set("c", "1", { ttl: 5, expireAt: when }), RangeError);
+    await assert.rejects(client.set("c", "1", { ttl: 1.5 }), TypeError);
+  });
+
+  test("getBy returns an object", async () => {
+    await client.set("user:1", "a");
+    await client.set("user:2", "b");
+    await client.set("other", "c");
+    assert.deepEqual(await client.getBy(zestdb.Match.PREFIX, "user:"), { "user:1": "a", "user:2": "b" });
+  });
+
+  test("errors are typed", async () => {
+    await client.set("text", "hello");
+    await assert.rejects(client.incr("text"), (err: zestdb.ZestError) => {
+      assert.ok(err instanceof zestdb.NotAnIntegerError);
+      assert.equal(err.code, 205);
+      assert.equal(err.command, "incr text 1");
+      return true;
+    });
+    await assert.rejects(client.call("f", true, { a: 1 }), (err: zestdb.ZestError) => {
+      assert.ok(err instanceof zestdb.ScriptError);
+      assert.equal(err.message, "lib.lua:3: JSON expected");
+      return true;
+    });
+  });
+
+  test("call arguments are converted like values", async () => {
+    await assert.rejects(client.call("transfer", "alice", 20, true), zestdb.ScriptError);
+    assert.equal(server.commands.at(-1), 'call transfer "alice" "20" "true"');
+  });
+
+  test("arguments are checked before sending", async () => {
+    await assert.rejects(client.get("a key"), RangeError);
+    await assert.rejects(client.count(zestdb.Match.PREFIX), RangeError);
+    await assert.rejects(client.keys("xx", "a"), RangeError);
+    await assert.rejects(client.admin.userAdd("bad.name", "pw"), RangeError);
+    await assert.rejects(client.set("k", undefined as unknown as string), TypeError);
+    assert.deepEqual(server.commands, []);
+  });
+
+  test("executeCommand never rejects on a code", async () => {
+    const r = await client.executeCommand("get absent");
+    assert.equal(r.code, zestdb.ReturnCode.KEY_NOT_FOUND);
+    assert.equal(r.ok, false);
+  });
+
+  test("concurrent commands run in call order", async () => {
+    const results = await Promise.all([client.set("a", "1"), client.incr("a"), client.incr("a"), client.get("a")]);
+    assert.deepEqual(results, [null, 2, 3, 3]);
+  });
+});
+
+// --- pipeline ------------------------------------------------------------------------------------
+
+describe("pipeline", () => {
+  test("runs in one frame", async () => {
+    const p = client.pipeline();
+    p.set("a", "1").incr("a").get("a").get("absent").setnx("a", "x");
+    assert.equal(p.length, 5);
+    assert.deepEqual(await p.execute(), [null, 2, 2, null, false]);
+    assert.equal(p.length, 0);
+    assert.deepEqual(server.commands.slice(-5), ['set a "1"', "incr a 1", "get a", "get absent", 'setnx a "x"']);
+  });
+
+  test("errors", async () => {
+    await client.set("text", "hello");
+    const p = client.pipeline();
+    p.incr("text").get("text");
+    await assert.rejects(p.execute(), (err: zestdb.ZestError) => {
+      assert.ok(err instanceof zestdb.NotAnIntegerError);
+      assert.ok(err.results![0] instanceof zestdb.NotAnIntegerError);
+      assert.equal(err.results![1], "hello");
+      return true;
+    });
+
+    const results = await client.pipeline({ raiseOnError: false }).incr("text").get("text").execute();
+    assert.ok(results[0] instanceof zestdb.NotAnIntegerError);
+    assert.equal(results[1], "hello");
+  });
+
+  test("arguments are checked when queued", () => {
+    assert.throws(() => client.pipeline().get("a key"), RangeError);
+  });
+
+  test("a pipeline left unexecuted is discarded", () => {
+    const p = client.pipeline();
+    p.set("a", "1").admin.flush();
+    p[Symbol.dispose]();
+    assert.equal(p.length, 0);
+    assert.deepEqual(server.commands, []);
+  });
+});
+
+// --- connection ----------------------------------------------------------------------------------
+
+describe("connection", () => {
+  test("reconnects when the server closed an idle connection", async () => {
+    await client.set("a", "1");
+    server.dropConnections();
+    await sleep(200); // let the FIN reach the client
+    assert.equal(await client.get("a"), 1);
+    assert.equal(server.connections, 2);
+  });
+
+  test("no reconnect when disabled", async () => {
+    const c = await open({ retryOnDisconnect: false });
+    server.dropConnections();
+    await sleep(200);
+    await assert.rejects(c.get("a"), zestdb.ConnectionError);
+    await c.close();
+  });
+
+  test("close is idempotent", async () => {
+    await client.close();
+    await client.close();
+    assert.ok(client.closed);
+    await assert.rejects(client.get("a"), zestdb.ConnectionError);
+  });
+
+  test("a reply that never comes times out, and the next command reconnects", async () => {
+    const c = await open({ timeout: 0.2 });
+    server.silent = true;
+    await assert.rejects(c.get("a"), zestdb.TimeoutError);
+    server.silent = false;
+    assert.equal(await c.get("a"), null);
+    assert.equal(server.connections, 3);
+    await c.close();
+  });
+});

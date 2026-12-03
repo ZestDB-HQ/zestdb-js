@@ -1,0 +1,114 @@
+/** Wire format: request framing, value quoting and reply parsing (see ZestDB docs/protocol.md). */
+
+import { createHash } from "node:crypto";
+import { ProtocolError } from "./errors.ts";
+import { Reply } from "./types.ts";
+
+/** Put a value between double quotes, escaping `\` and `"` the way the server reads them. */
+export function quote(value: string): string {
+  return '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+}
+
+/** The sha256(username + password) token sent to authenticate. */
+export function token(username: string, password: string): string {
+  return createHash("sha256").update(username + password).digest("hex");
+}
+
+/** A string is sent as is; anything else as JSON. */
+export function encodeValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  const json = JSON.stringify(value);
+  if (json === undefined) throw new TypeError(`cannot store ${typeof value} as JSON`);
+  return json;
+}
+
+/** Decode a stored text that is valid JSON; return any other text unchanged. */
+export function decodeValue(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** One request: a 4-byte length, then each command as a 4-byte length and its bytes. */
+export function buildFrame(commands: string[]): Buffer {
+  const parts: Buffer[] = [Buffer.alloc(4)];
+  for (const command of commands) {
+    const raw = Buffer.from(command, "utf8");
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(raw.length);
+    parts.push(head, raw);
+  }
+  const frame = Buffer.concat(parts);
+  frame.writeUInt32BE(frame.length - 4);
+  return frame;
+}
+
+const WHITESPACE = " \t\r\n";
+
+/**
+ * Parse `count` replies from what was received so far, or return null if more bytes are needed.
+ *
+ * Replies carry no length: they are JSON objects separated by whitespace, and an embedded JSON value
+ * may itself hold newlines, so each object is delimited in turn rather than split on separators.
+ */
+export function parseReplies(data: Buffer, count: number): Reply[] | null {
+  const text = data.toString("utf8");
+  const replies: Reply[] = [];
+  let pos = 0;
+  while (replies.length < count) {
+    while (pos < text.length && WHITESPACE.includes(text[pos]!)) pos++;
+    if (pos === text.length) return null;
+    const end = objectEnd(text, pos);
+    if (end === null) return null; // an incomplete object
+    const source = text.slice(pos, end);
+    let obj: unknown;
+    try {
+      obj = JSON.parse(source);
+    } catch {
+      throw new ProtocolError(`unexpected reply: ${JSON.stringify(source.slice(0, 200))}`);
+    }
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj) || !("code" in obj)) {
+      throw new ProtocolError(`unexpected reply: ${JSON.stringify(source.slice(0, 200))}`);
+    }
+    replies.push(toReply(obj as Record<string, unknown>, source));
+    pos = end;
+  }
+  for (; pos < text.length; pos++) {
+    if (!WHITESPACE.includes(text[pos]!)) throw new ProtocolError("the server sent more replies than commands");
+  }
+  return replies;
+}
+
+/** The index just past the JSON object starting at `start`, or null if it is not complete yet. */
+function objectEnd(text: string, start: number): number | null {
+  if (text[start] !== "{") {
+    throw new ProtocolError(`unexpected reply: ${JSON.stringify(text.slice(start, start + 200))}`);
+  }
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
+  }
+  return null;
+}
+
+function toReply(obj: Record<string, unknown>, source: string): Reply {
+  const response = "response" in obj ? obj.response : "";
+  return new Reply(Number(obj.code), response, Number(obj.affectedRows ?? 0), rawResponse(response, source));
+}
+
+function rawResponse(response: unknown, source: string): string {
+  if (typeof response === "string") return response;
+  // The server writes {"affectedRows":N,"code":N,"response":<value>} with the value last and verbatim
+  const marker = source.indexOf('"response":');
+  if (marker === -1) return JSON.stringify(response);
+  return source.slice(marker + '"response":'.length, -1);
+}

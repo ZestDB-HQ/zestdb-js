@@ -55,6 +55,18 @@ Admin commands (users, scripts, configuration, archives) live under `client.admi
 
 Use `tls: true` outside a trusted network, with `cert: "ca.pem"` to check the server certificate. Without TLS, or without `cert`, the client emits an `InsecureConnectionWarning` process warning.
 
+On Node.js 24, `await using client = await zestdb.connect(...)` closes the connection at the end of the block, like Python's `with`.
+
+### Differences from zestdb-py
+
+The commands and their behavior are the same; only what has no JavaScript equivalent changes:
+
+- Python's `None` is `null`. Durations (`ttl`, `expire()`) are whole seconds; there is no `timedelta`. Timestamps are milliseconds or a `Date`.
+- Python's `ValueError` is a `RangeError`, its `TypeError` is a `TypeError`. A `Client` method rejects with them; a `Pipeline` method throws them when you queue the command.
+- `ZestError.message` holds the Lua error message, as in Python. `toString()` and the stack trace show the code and the command.
+- `timeout` and `connectTimeout` are in seconds, like in Python. `len(pipeline)` is `pipeline.length`. `__version__` is `version`.
+- Commands sent from concurrent calls run one after the other on the connection, in call order.
+
 ## Documentation
 
 Until this package has its own, the zestdb-py [guide](https://github.com/ZestDB-HQ/zestdb-py/blob/main/docs/guide.md) and [API reference](https://github.com/ZestDB-HQ/zestdb-py/blob/main/docs/api.md) describe the same API.

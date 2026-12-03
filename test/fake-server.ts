@@ -1,0 +1,161 @@
+/** A minimal in-process ZestDB server speaking the real wire format, for tests. */
+
+import { createHash } from "node:crypto";
+import * as net from "node:net";
+
+export const USER = "bob";
+export const PASSWORD = "s3cret";
+
+/** Same output as the server's ZestDB::responseToJson: only {...} / [...] JSON is embedded verbatim. */
+export function reply(code = 0, response = "", rows = 0): string {
+  const out = `{"affectedRows":${rows},"code":${code},"response":`;
+  if ((response.startsWith("{") || response.startsWith("[")) && isJson(response)) return out + response + "}";
+  return out + JSON.stringify(response) + "}";
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Read the quoted values of a command tail, as the server does. */
+function unquoteAll(text: string): string[] {
+  const values: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '"') {
+      i++;
+      continue;
+    }
+    i++;
+    let out = "";
+    while (text[i] !== '"') {
+      if (text[i] === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) i++;
+      out += text[i];
+      i++;
+    }
+    values.push(out);
+    i++;
+  }
+  return values;
+}
+
+export class FakeServer {
+  store = new Map<string, string>();
+  connections = 0;
+  commands: string[] = [];
+  /** When true, commands are recorded but never answered. */
+  silent = false;
+  port = 0;
+  readonly #sockets = new Set<net.Socket>();
+  readonly #server = net.createServer((socket) => this.#serve(socket));
+
+  static async start(): Promise<FakeServer> {
+    const server = new FakeServer();
+    await new Promise<void>((resolve) => server.#server.listen(0, "127.0.0.1", resolve));
+    server.port = (server.#server.address() as net.AddressInfo).port;
+    return server;
+  }
+
+  /** Close every client connection, as a server dropping idle connections does. */
+  dropConnections(): void {
+    for (const socket of this.#sockets) socket.end();
+    this.#sockets.clear();
+  }
+
+  async close(): Promise<void> {
+    for (const socket of this.#sockets) socket.destroy();
+    this.#sockets.clear();
+    await new Promise((resolve) => this.#server.close(resolve));
+  }
+
+  #serve(socket: net.Socket): void {
+    this.connections++;
+    this.#sockets.add(socket);
+    socket.on("error", () => {});
+    let buf = Buffer.alloc(0);
+    let authed = false;
+    socket.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const body = buf.subarray(4, 4 + buf.readUInt32BE(0));
+        buf = buf.subarray(4 + body.length);
+        const commands: string[] = [];
+        for (let pos = 0; pos < body.length; ) {
+          const size = body.readUInt32BE(pos);
+          commands.push(body.subarray(pos + 4, pos + 4 + size).toString("utf8"));
+          pos += 4 + size;
+        }
+        if (!authed) {
+          const expected = `Authorization: ${USER}.` + createHash("sha256").update(USER + PASSWORD).digest("hex");
+          if (commands.length !== 1 || commands[0] !== expected) {
+            socket.end(reply(300) + "\n");
+            return;
+          }
+          authed = true;
+          socket.write(reply() + "\n");
+          continue;
+        }
+        this.commands.push(...commands);
+        if (!this.silent) socket.write(commands.map((c) => this.handle(c)).join("\r\n\r\n") + "\n");
+      }
+    });
+  }
+
+  handle(command: string): string {
+    const space = command.indexOf(" ");
+    const name = space === -1 ? command : command.slice(0, space);
+    const rest = space === -1 ? "" : command.slice(space + 1);
+    const key = rest.split(" ")[0]!;
+    const values = unquoteAll(rest);
+    const store = this.store;
+    switch (name) {
+      case "set":
+      case "setex":
+      case "setexat":
+        if (values.length === 1 && values[0] === "") return reply(203);
+        store.set(key, values[0]!);
+        return reply(0, "", 1);
+      case "get":
+        return store.has(key) ? reply(0, store.get(key), 1) : reply(200);
+      case "del":
+        return store.delete(key) ? reply(0, "", 1) : reply(200);
+      case "setnx":
+        if (store.has(key)) return reply(207);
+        store.set(key, values[0]!);
+        return reply(0, "", 1);
+      case "cas":
+        if (store.get(key) !== values[0]) return reply(208);
+        store.set(key, values[1]!);
+        return reply(0, "", 1);
+      case "incr":
+      case "decr": {
+        const current = Number(store.get(key) ?? "0");
+        if (!Number.isInteger(current)) return reply(205);
+        const delta = Number(rest.split(" ")[1]) * (name === "incr" ? 1 : -1);
+        store.set(key, String(current + delta));
+        return reply(0, store.get(key), 1);
+      }
+      case "exists": {
+        const found = store.has(key);
+        return reply(0, found ? "true" : "false", Number(found));
+      }
+      case "getby": {
+        const prefix = rest.split(" ")[1]!;
+        const items = [...store.entries()]
+          .filter(([k]) => k.startsWith(prefix))
+          .sort(([a], [b]) => (a < b ? -1 : 1))
+          .map(([k, v]) => ({ [k]: v }));
+        return reply(0, JSON.stringify(items), items.length);
+      }
+      case "call":
+        return reply(600, "lib.lua:3: JSON expected");
+      default:
+        return reply(101);
+    }
+  }
+}

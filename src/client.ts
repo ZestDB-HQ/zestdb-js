@@ -1,0 +1,945 @@
+/** connect(), Client, Admin and Pipeline. */
+
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import * as net from "node:net";
+import * as tls from "node:tls";
+import * as errors from "./errors.ts";
+import { buildFrame, decodeValue, encodeValue, parseReplies, quote, token } from "./protocol.ts";
+import {
+  DEFAULT_PORT,
+  DEFAULT_TIMEOUT,
+  MAX_REQUEST_SIZE,
+  MAX_USERNAME_LENGTH,
+  Match,
+  Reply,
+  Role,
+  parseInfo,
+  type ConfigParam,
+  type Duration,
+  type Info,
+  type ReloadResult,
+  type ScriptList,
+  type Timestamp,
+  type User,
+  type Value,
+} from "./types.ts";
+
+type Convert<T> = (reply: Reply) => T;
+/** What a command gives: a Promise of its result on a Client, the pipeline itself on a Pipeline. */
+export type Out<P, T> = [P] extends [never] ? Promise<T> : P;
+
+const SCRIPT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const FORBIDDEN_IN_USERNAME = /[."\\\s]/;
+const MATCHES: readonly string[] = Object.values(Match);
+/** Codes whose `response` holds the Lua error message. */
+const MESSAGE_CODES: ReadonlySet<number> = new Set([600, 603, 604]);
+
+// --- argument checks -----------------------------------------------------------------------------
+
+/** A non-empty string without whitespace: the server splits commands on whitespace. */
+function word(value: unknown, what: string): string {
+  if (typeof value !== "string") throw new TypeError(`${what} must be a string, not ${typeof value}`);
+  if (!value || /\s/.test(value)) {
+    throw new RangeError(`${what} must be non-empty and hold no whitespace: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function positiveInt(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new TypeError(`${what} must be an integer, not ${String(value)}`);
+  }
+  if (value <= 0) throw new RangeError(`${what} must be positive: ${value}`);
+  return value;
+}
+
+function seconds(duration: Duration): number {
+  return positiveInt(duration, "duration");
+}
+
+function millis(when: Timestamp): number {
+  return positiveInt(when instanceof Date ? when.getTime() : when, "timestamp");
+}
+
+function username(name: unknown): string {
+  if (typeof name !== "string") throw new TypeError(`username must be a string, not ${typeof name}`);
+  const length = [...name].length;
+  if (length < 1 || length > MAX_USERNAME_LENGTH || FORBIDDEN_IN_USERNAME.test(name)) {
+    throw new RangeError(
+      `invalid username ${JSON.stringify(name)}: 1 to 64 characters, no '.', whitespace, quote or backslash`,
+    );
+  }
+  return name;
+}
+
+function pattern(match: Match | string | null | undefined, pattern: string | null | undefined, optional = false): string {
+  if (optional && match == null && pattern == null) return "";
+  if (match == null || pattern == null) throw new RangeError("match and pattern go together");
+  if (!MATCHES.includes(match)) throw new RangeError(`invalid match ${JSON.stringify(match)}: one of ${MATCHES.join(", ")}`);
+  return ` ${match} ${word(pattern, "pattern")}`;
+}
+
+function limit(limit: number | null | undefined): string {
+  return limit == null ? "" : ` lim ${positiveInt(limit, "limit")}`;
+}
+
+function amount(amount: unknown): string {
+  if (typeof amount === "bigint" || (typeof amount === "number" && Number.isInteger(amount))) return String(amount);
+  throw new TypeError(`amount must be an integer, not ${String(amount)}`);
+}
+
+function scriptName(name: unknown): string {
+  if (typeof name !== "string" || !SCRIPT_NAME.test(name)) {
+    throw new RangeError(`invalid script name ${JSON.stringify(name)}: 1 to 64 letters, digits, '_' or '-'`);
+  }
+  return name;
+}
+
+// --- reply conversions ---------------------------------------------------------------------------
+
+function value(reply: Reply): Value {
+  const response = reply.response;
+  return (typeof response === "string" ? decodeValue(response) : response) as Value;
+}
+
+// shortcut: integers beyond Number.MAX_SAFE_INTEGER lose precision; return bigint if counters get that large
+function int(reply: Reply): number {
+  const response = reply.response;
+  if (typeof response === "number") return response;
+  if (typeof response === "string" && response.trim()) return Number(response);
+  return reply.affectedRows;
+}
+
+const none = (): null => null;
+const found = (reply: Reply): boolean => reply.code === 0;
+const rows = (reply: Reply): number => reply.affectedRows;
+
+function list(reply: Reply): any[] {
+  return Array.isArray(reply.response) ? reply.response : [];
+}
+
+function dict(reply: Reply): Record<string, any> {
+  const response = reply.response;
+  return typeof response === "object" && response !== null && !Array.isArray(response)
+    ? (response as Record<string, any>)
+    : {};
+}
+
+function entries(reply: Reply): Record<string, Value> {
+  const out: Record<string, Value> = {};
+  for (const item of list(reply)) {
+    for (const [key, v] of Object.entries(item)) out[key] = (typeof v === "string" ? decodeValue(v) : v) as Value;
+  }
+  return out;
+}
+
+function makeError(reply: Reply, command: string | null): errors.ZestError {
+  const message = MESSAGE_CODES.has(reply.code) && typeof reply.response === "string" ? reply.response : "";
+  return new (errors.errorForCode(reply.code))(message, {
+    code: reply.code,
+    response: reply.response,
+    affectedRows: reply.affectedRows,
+    command,
+  });
+}
+
+function finish<T>(reply: Reply, command: string, convert: Convert<T>, accept: readonly number[]): T {
+  if (reply.code !== 0 && !accept.includes(reply.code)) throw makeError(reply, command);
+  return convert(reply);
+}
+
+// --- commands ------------------------------------------------------------------------------------
+
+export interface GetOptions {
+  /** Returned when the key does not exist or has expired. A stored `null` also gives null. */
+  default?: Value;
+  /** Return the stored text exactly, without JSON decoding. */
+  raw?: boolean;
+}
+
+export interface SetOptions {
+  /** Expire the key after this many seconds (`setex`). */
+  ttl?: Duration | null;
+  /** Expire the key at this date (`setexat`). */
+  expireAt?: Timestamp | null;
+}
+
+export interface LimitOptions {
+  /** Act on at most `limit` keys. */
+  limit?: number | null;
+}
+
+/**
+ * The regular commands. A Client runs each one and resolves its result; a Pipeline queues it and
+ * returns itself. Arguments are checked before anything is sent.
+ */
+export abstract class Commands<P = never> {
+  /** @internal Build the command, then run it (Client) or queue it (Pipeline). */
+  abstract _run<T>(build: () => string, convert: Convert<T>, accept?: readonly number[]): Out<P, T>;
+
+  // Reads
+
+  /**
+   * Return the value of `key`.
+   *
+   * Stored text that is valid JSON comes back decoded (`"42"` gives 42, an object gives an object);
+   * any other text comes back as a string.
+   */
+  get(key: string, options: GetOptions = {}): Out<P, Value> {
+    const { default: fallback = null, raw = false } = options;
+    return this._run(
+      () => `get ${word(key, "key")}`,
+      (r) => (r.code === 200 ? fallback : raw ? r.rawResponse : value(r)),
+      [200],
+    );
+  }
+
+  /** Return true if `key` exists and has not expired. */
+  exists(key: string): Out<P, boolean> {
+    return this._run(
+      () => `exists ${word(key, "key")}`,
+      (r) => r.response === true || r.response === "true",
+    );
+  }
+
+  /**
+   * Return the seconds left before `key` expires, rounded up.
+   *
+   * Returns TTL_PERSISTENT (-1) for a key without a TTL and TTL_MISSING (-2) for a missing key.
+   */
+  ttl(key: string): Out<P, number> {
+    return this._run(() => `ttl ${word(key, "key")}`, int);
+  }
+
+  /** Return the number of live keys, or of the keys matching `pattern`. Give both `match` and `pattern`, or neither. */
+  count(match?: Match | string | null, pattern_?: string | null): Out<P, number> {
+    return this._run(() => `count${pattern(match, pattern_, true)}`, int);
+  }
+
+  /** Return the live keys, sorted, or the keys matching `pattern`. `limit` keeps only the smallest keys. */
+  keys(match?: Match | string | null, pattern_?: string | null, options: LimitOptions = {}): Out<P, string[]> {
+    return this._run(() => `keys${pattern(match, pattern_, true)}${limit(options.limit)}`, list);
+  }
+
+  /** Return the entries whose key matches `pattern`, values decoded like `get()`. `limit` counts across all shards. */
+  getBy(match: Match | string, pattern_: string, options: LimitOptions = {}): Out<P, Record<string, Value>> {
+    return this._run(() => `getby${pattern(match, pattern_)}${limit(options.limit)}`, entries);
+  }
+
+  /** Return the database summary. Allowed to the read role. */
+  info(): Out<P, Info> {
+    return this._run(() => "info", (r) => parseInfo(dict(r)));
+  }
+
+  /** Return the server's help text. */
+  help(): Out<P, string> {
+    return this._run(() => "help", (r) => String(r.response));
+  }
+
+  // Writes
+
+  /**
+   * Store `value` under `key`, replacing any previous value and TTL. A string is stored as is; any
+   * other value as JSON.
+   *
+   * @throws RangeError Both `ttl` and `expireAt` are given.
+   * @throws EmptyValueError `value` is the empty string.
+   */
+  set(key: string, value: Value, options: SetOptions = {}): Out<P, null> {
+    const { ttl = null, expireAt = null } = options;
+    return this._run(() => {
+      const k = word(key, "key");
+      const data = quote(encodeValue(value));
+      if (ttl !== null && expireAt !== null) throw new RangeError("give ttl or expireAt, not both");
+      if (ttl !== null) return `setex ${k} ${seconds(ttl)} ${data}`;
+      if (expireAt !== null) return `setexat ${k} ${millis(expireAt)} ${data}`;
+      return `set ${k} ${data}`;
+    }, none);
+  }
+
+  /** Store `value` under `key` only if the key does not exist. Return true if the key was created. */
+  setnx(key: string, value: Value): Out<P, boolean> {
+    return this._run(() => `setnx ${word(key, "key")} ${quote(encodeValue(value))}`, found, [207]);
+  }
+
+  /**
+   * Replace the value of `key` with `newValue` only if the stored text equals `expected`, byte for
+   * byte. The TTL is kept. Return true if the value was replaced.
+   */
+  cas(key: string, expected: string, newValue: Value): Out<P, boolean> {
+    return this._run(() => {
+      if (typeof expected !== "string") {
+        throw new TypeError("expected must be a string: the server compares the stored text byte for byte");
+      }
+      return `cas ${word(key, "key")} ${quote(expected)} ${quote(encodeValue(newValue))}`;
+    }, found, [208]);
+  }
+
+  /**
+   * Atomically add `amount` to the integer stored at `key` and return the result. A missing key
+   * counts as 0; the TTL is kept.
+   */
+  incr(key: string, amount_: number | bigint = 1): Out<P, number> {
+    return this._run(() => `incr ${word(key, "key")} ${amount(amount_)}`, int);
+  }
+
+  /**
+   * Atomically subtract `amount` from the integer stored at `key` and return the result. A missing
+   * key counts as 0; the TTL is kept.
+   */
+  decr(key: string, amount_: number | bigint = 1): Out<P, number> {
+    return this._run(() => `decr ${word(key, "key")} ${amount(amount_)}`, int);
+  }
+
+  /** Delete `key`. Return true if it existed. */
+  delete(key: string): Out<P, boolean> {
+    return this._run(() => `del ${word(key, "key")}`, found, [200]);
+  }
+
+  /** Make `key` expire after `seconds`. Return false if the key does not exist. */
+  expire(key: string, duration: Duration): Out<P, boolean> {
+    return this._run(() => `expire ${word(key, "key")} ${seconds(duration)}`, found, [200]);
+  }
+
+  /** Make `key` expire at `when`. Return false if the key does not exist. */
+  expireat(key: string, when: Timestamp): Out<P, boolean> {
+    return this._run(() => `expireat ${word(key, "key")} ${millis(when)}`, found, [200]);
+  }
+
+  /** Remove the TTL of `key`. Return false if the key does not exist. */
+  persist(key: string): Out<P, boolean> {
+    return this._run(() => `persist ${word(key, "key")}`, found, [200]);
+  }
+
+  /** Store `value` in every key matching `pattern` and return how many keys changed. Each key keeps its TTL. */
+  setBy(match: Match | string, pattern_: string, value: Value, options: LimitOptions = {}): Out<P, number> {
+    return this._run(
+      () => `setby${pattern(match, pattern_)} ${quote(encodeValue(value))}${limit(options.limit)}`,
+      rows,
+    );
+  }
+
+  /** Delete every key matching `pattern` and return how many were deleted. */
+  deleteBy(match: Match | string, pattern_: string, options: LimitOptions = {}): Out<P, number> {
+    return this._run(() => `delby${pattern(match, pattern_)}${limit(options.limit)}`, rows);
+  }
+
+  // Lua
+
+  /**
+   * Run a Lua function registered by a script and return its result, decoded like `get()`. Each
+   * argument is sent as a string; a non-string argument is converted to JSON first.
+   */
+  call(fn: string, ...args: Value[]): Out<P, Value> {
+    return this._run(() => `call ${word(fn, "function")}${args.map((a) => " " + quote(encodeValue(a))).join("")}`, value);
+  }
+}
+
+interface Runner<P> {
+  _run<T>(build: () => string, convert: Convert<T>, accept?: readonly number[]): Out<P, T>;
+}
+
+/** Commands that need the admin role. They run through the client or pipeline that owns them. */
+export class AdminCommands<P = never> {
+  readonly #owner: Runner<P>;
+  readonly #client: Client;
+
+  constructor(owner: Runner<P>, client: Client) {
+    this.#owner = owner;
+    this.#client = client;
+  }
+
+  #run<T>(build: () => string, convert: Convert<T>, accept?: readonly number[]): Out<P, T> {
+    return this.#owner._run(build, convert, accept);
+  }
+
+  #warnPassword(): void {
+    if (!this.#client.tls) {
+      process.emitWarning(new errors.InsecureConnectionWarning("a password is sent without TLS"));
+    }
+  }
+
+  // Users
+
+  /** Create a user. The password travels in the command: without TLS, this warns. */
+  userAdd(name: string, password: string, role: Role | string = Role.WRITE): Out<P, null> {
+    return this.#run(() => {
+      const command = `user add ${username(name)} ${quote(password)} ${word(String(role), "role")}`;
+      this.#warnPassword();
+      return command;
+    }, none);
+  }
+
+  /** Change a user's password and close its open connections. Without TLS, this warns. */
+  userPasswd(name: string, password: string): Out<P, null> {
+    return this.#run(() => {
+      const command = `user passwd ${username(name)} ${quote(password)}`;
+      this.#warnPassword();
+      return command;
+    }, none);
+  }
+
+  /** Change a user's role; its open connections get it from their next command. */
+  userRole(name: string, role: Role | string): Out<P, null> {
+    return this.#run(() => `user role ${username(name)} ${word(String(role), "role")}`, none);
+  }
+
+  /** Delete a user and close its open connections. */
+  userDel(name: string): Out<P, null> {
+    return this.#run(() => `user del ${username(name)}`, none);
+  }
+
+  /** Return the users and their roles, sorted by name. */
+  users(): Out<P, User[]> {
+    return this.#run(() => "user ls", (r) => list(r).map((u): User => ({ name: u.user, role: u.role })));
+  }
+
+  // Scripts
+
+  /**
+   * Save a Lua script as `<DbPath>/scripts/<name>.lua` and register what it defines. A script of the
+   * same name is replaced; if the new one fails to load, the old one stays.
+   */
+  scriptLoad(name: string, code: string): Out<P, null> {
+    return this.#run(() => `script load ${scriptName(name)} ${quote(code)}`, none);
+  }
+
+  /** Reload `<DbPath>/scripts/<name>.lua` after editing it on disk, or the whole folder without a name. */
+  scriptReload(name?: string | null): Out<P, ReloadResult> {
+    return this.#run(
+      () => (name == null ? "script reload" : `script reload ${scriptName(name)}`),
+      (r) => {
+        const data = dict(r);
+        return { loaded: [...(data.loaded ?? [])], failed: [...(data.failed ?? [])] };
+      },
+    );
+  }
+
+  /** Delete a script with its functions and triggers. */
+  scriptDel(name: string): Out<P, null> {
+    return this.#run(() => `script del ${scriptName(name)}`, none);
+  }
+
+  /** Return the loaded scripts, functions and triggers. */
+  scripts(): Out<P, ScriptList> {
+    return this.#run(() => "script ls", (r) => {
+      const data = dict(r);
+      return {
+        scripts: [...(data.scripts ?? [])],
+        functions: [...(data.functions ?? [])],
+        triggers: [...(data.triggers ?? [])],
+      };
+    });
+  }
+
+  // Configuration
+
+  /** Return the active configuration, as the server sends it. */
+  getConfig(): Out<P, Record<string, any>> {
+    return this.#run(() => "gcfg", dict);
+  }
+
+  /**
+   * Change a configuration parameter at once; the server also writes it to `config.yaml`. A boolean
+   * is sent as `true` / `false`, anything else with `String()`; no whitespace.
+   */
+  setConfig(param: ConfigParam | string, value: string | number | boolean): Out<P, null> {
+    return this.#run(() => `scfg ${word(String(param), "param")} ${word(String(value), "value")}`, none);
+  }
+
+  /** Reload the configuration from `config.yaml`. */
+  reload(): Out<P, null> {
+    return this.#run(() => "reload", none);
+  }
+
+  /** Force in-memory data to disk and clear the WAL. */
+  flush(): Out<P, null> {
+    return this.#run(() => "flush", none);
+  }
+
+  // Archives
+
+  /** Create a zip archive of the database. Its name is not returned: use `listSaves()` or `info().lastArchive`. */
+  save(): Out<P, null> {
+    return this.#run(() => "save", none);
+  }
+
+  /** Return the archive file names, oldest first. */
+  listSaves(): Out<P, string[]> {
+    return this.#run(() => "lsaves", list);
+  }
+
+  /** Replace the whole database with an archive from `listSaves()`. Everything written since it is lost. */
+  restore(archive: string): Out<P, null> {
+    return this.#run(() => `restore ${word(archive, "archive")}`, none);
+  }
+}
+
+/**
+ * The admin commands, reached as `client.admin`; they share the client's connection. They need the
+ * admin role: a user without it gets PermissionDeniedError on the first call.
+ */
+export class Admin extends AdminCommands {}
+
+/** The admin commands of a pipeline, reached as `pipeline.admin`: each one queues and returns the pipeline. */
+export class PipelineAdmin extends AdminCommands<Pipeline> {}
+
+// --- connection ----------------------------------------------------------------------------------
+
+/** Map a socket or TLS error to a zestdb error. */
+function wrapIoError(err: unknown, context: string, tlsStage = false): errors.ZestError {
+  if (err instanceof errors.ZestError) return err;
+  const e = err as NodeJS.ErrnoException;
+  if (tlsStage) return new errors.TLSError(`${context}: ${e.message}`);
+  if (e.code === "ETIMEDOUT") return new errors.TimeoutError(`${context}: timed out`);
+  return new errors.ConnectionError(`${context}: ${e.message}`);
+}
+
+const noop = (): void => {};
+
+/** One authenticated socket: sends a frame and collects the replies to it. */
+class Connection {
+  readonly socket: net.Socket;
+  dead = false;
+  #chunks: Buffer[] = [];
+  #pending: { count: number; resolve: (r: Reply[]) => void; reject: (e: Error) => void } | null = null;
+  #context = "request failed";
+  #error: unknown = null;
+
+  constructor(socket: net.Socket) {
+    this.socket = socket;
+    socket.on("data", (chunk: Buffer) => this.#onData(chunk));
+    socket.on("error", (err) => {
+      this.#error = err;
+    });
+    socket.on("close", () => {
+      this.dead = true;
+      this.#fail(
+        this.#error ? wrapIoError(this.#error, this.#context) : new errors.ConnectionError("the server closed the connection"),
+      );
+    });
+  }
+
+  roundtrip(frame: Buffer, count: number, timeout: number | null, context: string): Promise<Reply[]> {
+    if (this.dead) return Promise.reject(new errors.ConnectionError("the server closed the connection"));
+    return new Promise((resolve, reject) => {
+      const timer =
+        timeout === null
+          ? undefined
+          : setTimeout(() => this.socket.destroy(new errors.TimeoutError(`${context}: timed out`)), timeout * 1000);
+      const done = (): void => clearTimeout(timer);
+      this.#chunks = [];
+      this.#context = context;
+      this.#pending = {
+        count,
+        resolve: (r) => (done(), resolve(r)),
+        reject: (e) => (done(), reject(e)),
+      };
+      this.socket.write(frame);
+    });
+  }
+
+  destroy(): void {
+    this.dead = true;
+    this.socket.destroy();
+  }
+
+  #onData(chunk: Buffer): void {
+    if (!this.#pending) {
+      this.destroy(); // the server never speaks first: data on an idle connection means it is unusable
+      return;
+    }
+    this.#chunks.push(chunk);
+    if (chunk.at(-1) !== 0x0a) return; // every reply ends with a newline: only try to parse then
+    try {
+      const replies = parseReplies(Buffer.concat(this.#chunks), this.#pending.count);
+      if (replies) {
+        const pending = this.#pending;
+        this.#pending = null;
+        this.#chunks = [];
+        pending.resolve(replies);
+      }
+    } catch (err) {
+      this.#fail(err as Error);
+      this.destroy();
+    }
+  }
+
+  #fail(err: Error): void {
+    const pending = this.#pending;
+    this.#pending = null;
+    pending?.reject(err);
+  }
+}
+
+// --- client --------------------------------------------------------------------------------------
+
+export interface ConnectOptions {
+  /** The server's `DBPort`. */
+  port?: number;
+  /** 1 to 64 characters, without `.`, whitespace, quote or backslash. */
+  username: string;
+  /** Never sent as is: the client sends sha256(username + password). */
+  password: string;
+  /**
+   * Encrypt the connection (server started with `useSSL: true`). Without it, the authentication
+   * token travels in clear and an InsecureConnectionWarning is emitted.
+   */
+  tls?: boolean;
+  /**
+   * PEM file of the CA (or self-signed certificate) that checks the server, host name included.
+   * With `tls` and no `cert`, the certificate is not checked and an InsecureConnectionWarning is
+   * emitted. Ignored without `tls`.
+   */
+  cert?: string | null;
+  /** Seconds to wait for each reply; null waits forever. */
+  timeout?: number | null;
+  /** Seconds for the TCP connection, the TLS handshake and authentication; null waits forever. */
+  connectTimeout?: number | null;
+  /**
+   * Reconnect when the server closed an idle connection. A request is only sent again if it never
+   * left; it is never replayed after being sent.
+   */
+  retryOnDisconnect?: boolean;
+}
+
+export interface PipelineOptions {
+  /** If true, `execute()` throws the first error; otherwise errors are returned in the result list. */
+  raiseOnError?: boolean;
+}
+
+/**
+ * An authenticated connection to a ZestDB server. Create it with `connect()`.
+ *
+ * Each command resolves its result; a non-zero return code rejects with the matching ZestError
+ * subclass. Commands share one TCP connection and run one after the other, in call order.
+ * Use `await using` (or `close()`) to close the connection.
+ */
+export class Client extends Commands {
+  readonly #host: string;
+  readonly #port: number;
+  readonly #username: string;
+  readonly #token: string;
+  readonly #tls: boolean;
+  readonly #cert: string | null;
+  readonly #timeout: number | null;
+  readonly #connectTimeout: number | null;
+  readonly #retry: boolean;
+  readonly #admin: Admin;
+  #conn: Connection | null = null;
+  #address: [string, number] = ["", 0];
+  #closed = false;
+  #tail: Promise<unknown> = Promise.resolve();
+
+  /** @internal Use `connect()`. */
+  constructor(host: string, options: Required<ConnectOptions>) {
+    super();
+    this.#host = host;
+    this.#port = options.port;
+    this.#username = options.username;
+    this.#token = token(options.username, options.password);
+    this.#tls = options.tls;
+    this.#cert = options.cert;
+    this.#timeout = options.timeout;
+    this.#connectTimeout = options.connectTimeout;
+    this.#retry = options.retryOnDisconnect;
+    this.#admin = new Admin(this, this);
+  }
+
+  // Public API
+
+  /** The admin commands, run on this client's connection. */
+  get admin(): Admin {
+    return this.#admin;
+  }
+
+  /** The host name or address given to `connect()`. */
+  get host(): string {
+    return this.#host;
+  }
+
+  /** The server port. */
+  get port(): number {
+    return this.#port;
+  }
+
+  /** The authenticated user. */
+  get username(): string {
+    return this.#username;
+  }
+
+  /** True if the connection uses TLS. */
+  get tls(): boolean {
+    return this.#tls;
+  }
+
+  /** The IP address and port actually used after DNS resolution. */
+  get address(): [string, number] {
+    return [...this.#address];
+  }
+
+  /** True once `close()` was called. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  /** Return a new Pipeline that sends its commands in one frame through this client. */
+  pipeline(options: PipelineOptions = {}): Pipeline {
+    return new Pipeline(this, options);
+  }
+
+  /**
+   * Send a raw command, written as the server reads it, and return its reply. A non-zero return
+   * code does not reject; a lost connection still rejects with ConnectionError. Use it for commands
+   * this client does not cover yet.
+   */
+  async executeCommand(command: string): Promise<Reply> {
+    return (await this._execute([command]))[0]!;
+  }
+
+  /** Close the connection once the commands already sent are answered. Calling it again does nothing; the client cannot be reused. */
+  async close(): Promise<void> {
+    await this.#exclusive(async () => {
+      this.#closed = true;
+      this.#drop();
+    });
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+
+  override toString(): string {
+    const state = this.#closed ? "closed" : `${this.#address[0]}:${this.#address[1]}`;
+    return `<zestdb.Client ${this.#username}@${this.#host}:${this.#port} (${state})>`;
+  }
+
+  // Internals
+
+  /** @internal */
+  async _run<T>(build: () => string, convert: Convert<T>, accept: readonly number[] = []): Promise<T> {
+    const command = build();
+    const [reply] = await this._execute([command]);
+    return finish(reply!, command, convert, accept);
+  }
+
+  /** @internal Send commands in one frame and return their replies. */
+  async _execute(commands: string[]): Promise<Reply[]> {
+    const frame = buildFrame(commands);
+    if (frame.length - 4 > MAX_REQUEST_SIZE) {
+      throw new errors.PayloadTooLargeError("the request exceeds 64 MiB and was not sent", { code: 111 });
+    }
+    return this.#exclusive(async () => {
+      const conn = await this.#ensureConnected();
+      try {
+        return await conn.roundtrip(frame, commands.length, this.#timeout, "request failed");
+      } catch (err) {
+        this.#drop(); // the connection state is unknown after a failed exchange: never reuse it
+        throw err;
+      }
+    });
+  }
+
+  /** @internal Open the connection, run the TLS handshake if asked, and authenticate. */
+  async _open(): Promise<void> {
+    let stage = `cannot connect to ${this.#host}:${this.#port}`;
+    let tlsStage = false;
+    let socket: net.Socket = net.connect({ host: this.#host, port: this.#port, noDelay: true });
+    socket.on("error", noop); // errors are handled through once() and Connection
+    const timer =
+      this.#connectTimeout === null
+        ? undefined
+        : setTimeout(() => socket.destroy(new errors.TimeoutError(`${stage}: timed out`)), this.#connectTimeout * 1000);
+    try {
+      await once(socket, "connect");
+      this.#address = [socket.remoteAddress ?? "", socket.remotePort ?? 0];
+      if (this.#tls) {
+        stage = "TLS handshake failed";
+        tlsStage = true;
+        socket = tls.connect({
+          socket,
+          host: this.#host, // checked against the certificate; without it Node checks "localhost"
+          servername: net.isIP(this.#host) ? undefined : this.#host,
+          ca: this.#cert === null ? undefined : readFileSync(this.#cert),
+          rejectUnauthorized: this.#cert !== null,
+        });
+        socket.on("error", noop);
+        await once(socket, "secureConnect");
+        tlsStage = false;
+      }
+      stage = "authentication failed";
+      const conn = new Connection(socket);
+      const auth = buildFrame([`Authorization: ${this.#username}.${this.#token}`]);
+      const [reply] = await conn.roundtrip(auth, 1, null, stage);
+      if (reply!.code !== 0) {
+        conn.destroy();
+        throw makeError(reply!, null);
+      }
+      this.#conn = conn;
+    } catch (err) {
+      socket.destroy();
+      throw wrapIoError(err, stage, tlsStage);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Run `fn` once every earlier call has settled: one exchange at a time on the socket. */
+  #exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#tail.then(fn, fn);
+    this.#tail = run.catch(noop);
+    return run;
+  }
+
+  async #ensureConnected(): Promise<Connection> {
+    if (this.#closed) throw new errors.ConnectionError("the client is closed");
+    if (this.#conn?.dead) this.#drop();
+    if (!this.#conn) {
+      if (!this.#retry) throw new errors.ConnectionError("the connection was lost and retryOnDisconnect is false");
+      await this._open();
+    }
+    return this.#conn!;
+  }
+
+  #drop(): void {
+    this.#conn?.destroy();
+    this.#conn = null;
+  }
+}
+
+// --- pipeline ------------------------------------------------------------------------------------
+
+/**
+ * Commands queued and sent in one frame: one round trip and one WAL write on the server.
+ *
+ * Create it with `client.pipeline()`. Every command method of Client (and of `pipeline.admin`)
+ * checks its arguments, queues the command and returns the pipeline, so calls chain. `execute()`
+ * sends the queue. It is not a transaction: each command succeeds or fails alone. Disposed with
+ * `using`, a queue left unexecuted is discarded.
+ */
+export class Pipeline extends Commands<Pipeline> {
+  /** The admin commands, queued in this pipeline. */
+  readonly admin: PipelineAdmin;
+  /** If true, `execute()` throws the first error; otherwise errors are returned in the result list. */
+  raiseOnError: boolean;
+  readonly #client: Client;
+  #queue: [string, Convert<unknown>, readonly number[]][] = [];
+
+  constructor(client: Client, { raiseOnError = true }: PipelineOptions = {}) {
+    super();
+    this.#client = client;
+    this.raiseOnError = raiseOnError;
+    this.admin = new PipelineAdmin(this, client);
+  }
+
+  /** @internal */
+  _run<T>(build: () => string, convert: Convert<T>, accept: readonly number[] = []): Pipeline {
+    this.#queue.push([build(), convert, accept]);
+    return this;
+  }
+
+  /**
+   * Send the queue in one frame and return one result per command, in order, each converted as the
+   * matching Client method converts it. The queue is emptied, even when an error is thrown.
+   *
+   * @throws ZestError With `raiseOnError`, the first failed command's error; its `results` holds
+   *   every result, failed commands as errors.
+   * @throws PayloadTooLargeError The frame would exceed 64 MiB; nothing is sent.
+   * @throws ConnectionError The connection failed; the commands are not replayed.
+   */
+  async execute(): Promise<unknown[]> {
+    const queue = this.#queue;
+    this.#queue = [];
+    if (!queue.length) return [];
+    const replies = await this.#client._execute(queue.map(([command]) => command));
+    const results: unknown[] = [];
+    let first: errors.ZestError | null = null;
+    queue.forEach(([command, convert, accept], i) => {
+      try {
+        results.push(finish(replies[i]!, command, convert, accept));
+      } catch (err) {
+        if (!(err instanceof errors.ZestError)) throw err;
+        results.push(err);
+        first ??= err;
+      }
+    });
+    if (first !== null && this.raiseOnError) {
+      (first as errors.ZestError).results = results;
+      throw first;
+    }
+    return results;
+  }
+
+  /** Empty the queue without sending anything. */
+  reset(): void {
+    this.#queue = [];
+  }
+
+  /** The number of queued commands. */
+  get length(): number {
+    return this.#queue.length;
+  }
+
+  [Symbol.dispose](): void {
+    this.reset(); // a queue left unexecuted is discarded, never sent
+  }
+}
+
+// --- module functions ----------------------------------------------------------------------------
+
+/**
+ * Open a connection, run the TLS handshake if asked, authenticate, and return the Client.
+ *
+ * @param host Host name, IPv4 or IPv6 address. Every address it resolves to is tried.
+ * @throws ConnectionError The host cannot be resolved or reached, or the connection closed.
+ * @throws TimeoutError The server did not answer in time.
+ * @throws TLSError The TLS handshake failed or the certificate was refused.
+ * @throws AuthenticationError Wrong credentials, or the user is locked out for 60 s.
+ * @throws RangeError Invalid username or port.
+ */
+export async function connect(host = "localhost", options: ConnectOptions): Promise<Client> {
+  const {
+    port = DEFAULT_PORT,
+    username: user,
+    password,
+    tls: useTls = false,
+    cert = null,
+    timeout = DEFAULT_TIMEOUT,
+    connectTimeout = DEFAULT_TIMEOUT,
+    retryOnDisconnect = true,
+  } = options;
+  username(user);
+  if (typeof password !== "string") throw new TypeError("password must be a string");
+  if (!Number.isInteger(port) || port <= 0 || port >= 65536) throw new RangeError(`invalid port: ${port}`);
+  if (!useTls) {
+    process.emitWarning(
+      new errors.InsecureConnectionWarning(
+        "connection without TLS: the authentication token travels in clear and can be replayed",
+      ),
+    );
+  } else if (cert === null) {
+    process.emitWarning(new errors.InsecureConnectionWarning("TLS without cert: the server certificate is not checked"));
+  }
+  const client = new Client(host, {
+    port,
+    username: user,
+    password,
+    tls: useTls,
+    cert,
+    timeout,
+    connectTimeout,
+    retryOnDisconnect,
+  });
+  await client._open();
+  return client;
+}
+
+/** Writes the replica still has to apply: the primary's nextSeq minus the replica's. */
+export async function replicationLag(primary: Client, replica: Client): Promise<number> {
+  const [p, r] = await Promise.all([primary.info(), replica.info()]);
+  if (p.replication === null || r.replication === null) {
+    throw new RangeError("both servers must have replication enabled");
+  }
+  return p.replication.nextSeq - r.replication.nextSeq;
+}

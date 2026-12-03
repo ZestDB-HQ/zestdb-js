@@ -1,0 +1,251 @@
+/** Constants, enums and result objects. */
+
+/** The server's default TCP port (`DBPort`). */
+export const DEFAULT_PORT = 7321;
+/** Default timeout, in seconds, for connecting and for each reply. */
+export const DEFAULT_TIMEOUT = 5.0;
+/** The server's internal key size limit, in UTF-8 bytes; the configured `MaxKeySize` may be lower. */
+export const MAX_KEY_SIZE = 256;
+/** Longest user name the server accepts. */
+export const MAX_USERNAME_LENGTH = 64;
+/** Largest request payload after authentication, in bytes. */
+export const MAX_REQUEST_SIZE = 64 * 1024 * 1024;
+/** Largest request payload before authentication, in bytes. */
+export const MAX_AUTH_REQUEST_SIZE = 1024 * 1024;
+/** Deepest nesting of Lua `zest.call` calls and triggers. */
+export const MAX_SCRIPT_NESTING = 16;
+/** `ttl()` result for a key without a TTL. */
+export const TTL_PERSISTENT = -1;
+/** `ttl()` result for a key that does not exist. */
+export const TTL_MISSING = -2;
+
+/** A value sent to or read from the server. A non-string value is stored as JSON. */
+export type Value = string | number | boolean | null | object;
+/** A key: a non-empty string without whitespace. */
+export type Key = string;
+/** A relative duration, in whole seconds. */
+export type Duration = number;
+/** An absolute date: milliseconds since the Unix epoch, or a Date. */
+export type Timestamp = number | Date;
+
+type ValueOf<T> = T[keyof T];
+
+/** How a pattern selects keys in `count`, `keys`, `getBy`, `setBy` and `deleteBy`. */
+export const Match = {
+  /** The key starts with the pattern. */
+  PREFIX: "sw",
+  /** The key ends with the pattern. */
+  SUFFIX: "ew",
+  /** The key contains the pattern. */
+  CONTAINS: "ct",
+  /** The whole key matches an ECMAScript regex, without back-references. */
+  REGEX: "re",
+} as const;
+export type Match = ValueOf<typeof Match>;
+
+/** A user's role: what commands it may run. */
+export const Role = {
+  /** Read commands and `info`. */
+  READ: "read",
+  /** Read and write commands, and `call`. */
+  WRITE: "write",
+  /** Every command, including those of `client.admin`. */
+  ADMIN: "admin",
+  /** Only the replication handshake, for a replica server. */
+  REPLICA: "replica",
+} as const;
+export type Role = ValueOf<typeof Role>;
+
+/** The replication role of a server, in `Info.replication`. */
+export const ReplicationRole = {
+  PRIMARY: "primary",
+  REPLICA: "replica",
+} as const;
+export type ReplicationRole = ValueOf<typeof ReplicationRole>;
+
+/** Parameters `client.admin.setConfig()` can change at runtime; values are the server's names. */
+export const ConfigParam = {
+  SEG_SIZE: "SegSize",
+  MAX_KEY_SIZE: "MaxKeySize",
+  MAX_VALUE_SIZE: "MaxValueSize",
+  CACHE_SIZE: "CacheSize",
+  COMPACTING_INTERVAL: "CompactingInterval",
+  FLUSH_INTERVAL: "FlushInterval",
+  NETWORK_VALIDATION: "NetworkValidationStr",
+  IS_DEBUG: "isDebug",
+  JSON_ONLY: "jsonOnly",
+  READ_ONLY: "readOnly",
+  ARCHIVE_CREATION_DELAY: "ArchiveCreationDelay",
+  AUTO_ARCHIVE_SAVING: "AutoArchiveSaving",
+} as const;
+export type ConfigParam = ValueOf<typeof ConfigParam>;
+
+/** Every server return code, named after `ResultType::Code`; each non-zero code has its error class. */
+export const ReturnCode = {
+  SUCCESS: 0,
+  NO_COMMAND: 100,
+  UNKNOWN_COMMAND: 101,
+  MISSING_KEY: 102,
+  MISSING_VALUE: 103,
+  MISSING_PATTERN: 104,
+  MISSING_ARGUMENTS: 105,
+  INVALID_MODE: 106,
+  INVALID_REGEX: 107,
+  INVALID_LIMIT: 108,
+  INVALID_TTL: 109,
+  MALFORMED_BATCH: 110,
+  PAYLOAD_TOO_LARGE: 111,
+  INVALID_INCREMENT: 112,
+  INVALID_VALUE_FORMAT: 113,
+  KEY_NOT_FOUND: 200,
+  INVALID_KEY: 201,
+  INVALID_VALUE: 202,
+  EMPTY_VALUE: 203,
+  JSON_ONLY: 204,
+  NOT_AN_INTEGER: 205,
+  INTEGER_OVERFLOW: 206,
+  KEY_EXISTS: 207,
+  VALUE_MISMATCH: 208,
+  ARCHIVE_NOT_FOUND: 209,
+  INVALID_ARCHIVE: 210,
+  AUTH_FAILED: 300,
+  PERMISSION_DENIED: 301,
+  SESSION_REVOKED: 302,
+  READ_ONLY: 303,
+  RATE_LIMITED: 304,
+  USER_EXISTS: 305,
+  USER_NOT_FOUND: 306,
+  INVALID_USER_NAME: 307,
+  INVALID_ROLE: 308,
+  LAST_ADMIN: 309,
+  REPLICA_NOT_ALLOWED: 310,
+  NOT_PRIMARY: 311,
+  REPLICA_READ_ONLY: 312,
+  UNKNOWN_CONFIG_PARAM: 400,
+  INVALID_CONFIG_VALUE: 401,
+  CONFIG_NOT_RELOADABLE: 402,
+  RELOAD_FAILED: 403,
+  INTERNAL_ERROR: 500,
+  READ_FAILED: 501,
+  WRITE_FAILED: 502,
+  WAL_WRITE_FAILED: 503,
+  ARCHIVE_FAILED: 504,
+  RESTORE_FAILED: 505,
+  SCRIPT_ERROR: 600,
+  SCRIPT_NOT_FOUND: 601,
+  FUNCTION_NOT_FOUND: 602,
+  TRIGGER_REJECTED: 603,
+  SCRIPT_LIMIT_EXCEEDED: 604,
+} as const;
+export type ReturnCode = ValueOf<typeof ReturnCode>;
+
+/** One server reply, as returned by `Client.executeCommand()`. */
+export class Reply {
+  /** The return code; a code this client does not know is kept as is. */
+  readonly code: number;
+  /** The decoded `response` field: a string, or an array or object for bulk commands. */
+  readonly response: unknown;
+  /** The number of entries read or modified. */
+  readonly affectedRows: number;
+  /** The response exactly as the server sent it. */
+  readonly rawResponse: string;
+
+  constructor(code: number, response: unknown, affectedRows: number, rawResponse = "") {
+    this.code = code;
+    this.response = response;
+    this.affectedRows = affectedRows;
+    this.rawResponse = rawResponse;
+  }
+
+  /** True if the command succeeded (code 0). */
+  get ok(): boolean {
+    return this.code === 0;
+  }
+}
+
+/** A database archive created by `save`. */
+export interface Archive {
+  /** The archive file name, as `restore()` takes it. */
+  readonly name: string;
+  /** When the archive was created. */
+  readonly date: Date;
+}
+
+/** The replication state of a server. */
+export interface ReplicationInfo {
+  /** Whether the server is a primary or a replica. */
+  readonly role: ReplicationRole;
+  /** On a primary, the sequence number of its next write; on a replica, the next one it expects. */
+  readonly nextSeq: number;
+  /** The primary's history id; null on a replica. */
+  readonly historyId: string | null;
+  /** On a primary, the number of replicas streaming from it; null on a replica. */
+  readonly replicas: number | null;
+  /** On a replica, whether it is linked to its primary; null on a primary. */
+  readonly connected: boolean | null;
+  /** On a replica, the primary's address; null on a primary. */
+  readonly primary: string | null;
+}
+
+/** The database summary returned by `Client.info()`. */
+export interface Info {
+  /** Number of keys, counting expired ones until the next compaction drops them. */
+  readonly keys: number;
+  /** Size of every file of the database folder. */
+  readonly diskBytes: number;
+  /** Share of reads served from the cache since startup; null before the first read. */
+  readonly cacheHitRatio: number | null;
+  /** The latest archive, or null. */
+  readonly lastArchive: Archive | null;
+  /** The replication state, or null when replication is off. */
+  readonly replication: ReplicationInfo | null;
+  /** The server's JSON reply, for fields this client does not expose yet. */
+  readonly raw: Record<string, any>;
+}
+
+/** A server user, as listed by `client.admin.users()`. */
+export interface User {
+  readonly name: string;
+  readonly role: Role;
+}
+
+/** The loaded Lua scripts, as listed by `client.admin.scripts()`; each list is sorted by name. */
+export interface ScriptList {
+  /** Script names. */
+  readonly scripts: string[];
+  /** Functions registered for `call`. */
+  readonly functions: string[];
+  /** Registered triggers. */
+  readonly triggers: string[];
+}
+
+/** The outcome of `client.admin.scriptReload()`. */
+export interface ReloadResult {
+  /** Scripts loaded or reloaded. */
+  readonly loaded: string[];
+  /** Scripts that failed to load; the server logs why. */
+  readonly failed: string[];
+}
+
+/** Build an Info from the JSON reply of `info`. */
+export function parseInfo(data: Record<string, any>): Info {
+  const archive = data.lastArchive;
+  const repl = data.replication;
+  return {
+    keys: Number(data.keys ?? 0),
+    diskBytes: Number(data.diskBytes ?? 0),
+    cacheHitRatio: data.cacheHitRatio ?? null,
+    lastArchive: archive ? { name: archive.name, date: new Date(archive.date) } : null,
+    replication: repl
+      ? {
+          role: repl.role,
+          nextSeq: Number(repl.nextSeq ?? 0),
+          historyId: repl.historyId ?? null,
+          replicas: repl.replicas ?? null,
+          connected: repl.connected ?? null,
+          primary: repl.primary ?? null,
+        }
+      : null,
+    raw: data,
+  };
+}
