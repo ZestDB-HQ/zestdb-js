@@ -1,0 +1,41 @@
+{
+  "name": "zestdb-js",
+  "version": "0.1.0",
+  "description": "Official JavaScript client for ZestDB, a disk-persistent key-value database written in C++",
+  "keywords": [
+    "zestdb",
+    "database",
+    "key-value",
+    "client"
+  ],
+  "author": "Adam Benahmed",
+  "homepage": "https://github.com/ZestDB-HQ/zestdb-js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZestDB-HQ/zestdb-js.git"
+  },
+  "bugs": "https://github.com/ZestDB-HQ/zestdb-js/issues",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2"
+  }
+}
