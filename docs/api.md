@@ -1080,4 +1080,5 @@ These are TypeScript types only; they do not exist at runtime.
 | `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget). |
 | `SetOptions` | `{ ttl?, expireAt? }` | The options of [`client.set()`](#clientset). |
 | `LimitOptions` | `{ limit? }` | The options of `keys()`, `getBy()`, `setBy()` and `deleteBy()`. |
+| `ObserveOptions` | `{ on?, raw? }` | The options of [`client.observe()`](#clientobserve). |
 | `PipelineOptions` | `{ raiseOnError? }` | The options of [`client.pipeline()`](#clientpipeline). |
