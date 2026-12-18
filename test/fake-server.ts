@@ -114,7 +114,26 @@ export class FakeServer {
     });
   }
 
+  /** No value of the tests that use it holds a line break. */
+  multi(commands: string[]): string {
+    const before = new Map(this.store);
+    const results: string[] = [];
+    for (const [index, command] of commands.entries()) {
+      const result = this.handle(command);
+      const { code } = JSON.parse(result) as { code: number };
+      const isCheck = command.startsWith("check ");
+      if (code !== 0 && (isCheck || code !== 200)) {
+        this.store.clear();
+        for (const [key, value] of before) this.store.set(key, value);
+        return JSON.stringify({ affectedRows: 0, code: isCheck ? 211 : code, response: { index, code } });
+      }
+      results.push(result);
+    }
+    return `{"affectedRows":0,"code":0,"response":[${results.join(",")}]}`;
+  }
+
   handle(command: string): string {
+    if (command.startsWith("multi\n")) return this.multi(command.split("\n").slice(1));
     const space = command.indexOf(" ");
     const name = space === -1 ? command : command.slice(0, space);
     const rest = space === -1 ? "" : command.slice(space + 1);

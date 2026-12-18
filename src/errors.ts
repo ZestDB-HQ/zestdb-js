@@ -130,6 +130,13 @@ export class ValueMismatchError extends DataError {}
 export class ArchiveNotFoundError extends DataError {}
 /** 210: `restore`: the archive is unreadable or unsafe; the database is left unchanged. */
 export class InvalidArchiveError extends DataError {}
+/** 211: a `check` of a transaction failed, and nothing was applied. Read the values again and retry. */
+export class TransactionConflictError extends DataError {
+  /** The position of the failed `check` in the transaction, from 0. */
+  get index(): number {
+    return (this.response as { index: number }).index;
+  }
+}
 /** 300: wrong user or password, or the user is locked out for 60 s after 5 failures. */
 export class AuthenticationError extends AccessError {}
 /** 301: the user's role does not allow this command. */
@@ -213,6 +220,7 @@ const BY_CODE: Record<number, typeof ZestError> = {
   208: ValueMismatchError,
   209: ArchiveNotFoundError,
   210: InvalidArchiveError,
+  211: TransactionConflictError,
   300: AuthenticationError,
   301: PermissionDeniedError,
   302: SessionRevokedError,

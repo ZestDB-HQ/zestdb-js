@@ -54,11 +54,21 @@ const WHITESPACE = " \t\r\n";
  * may itself hold newlines, so each object is delimited in turn rather than split on separators.
  */
 export function parseReplies(data: Buffer, count: number): Reply[] | null {
-  const text = data.toString("utf8");
+  return parseText(data.toString("utf8"), count, WHITESPACE);
+}
+
+/** Parse the JSON array of replies that a `multi` returns, keeping the text of each one. */
+export function parseResults(array: string, count: number): Reply[] {
+  const replies = parseText(array.slice(1, -1), count, WHITESPACE + ",");
+  if (!replies) throw new ProtocolError(`unexpected transaction result: ${JSON.stringify(array.slice(0, 200))}`);
+  return replies;
+}
+
+function parseText(text: string, count: number, separators: string): Reply[] | null {
   const replies: Reply[] = [];
   let pos = 0;
   while (replies.length < count) {
-    while (pos < text.length && WHITESPACE.includes(text[pos]!)) pos++;
+    while (pos < text.length && separators.includes(text[pos]!)) pos++;
     if (pos === text.length) return null;
     const end = objectEnd(text, pos);
     if (end === null) return null; // an incomplete object
@@ -76,7 +86,7 @@ export function parseReplies(data: Buffer, count: number): Reply[] | null {
     pos = end;
   }
   for (; pos < text.length; pos++) {
-    if (!WHITESPACE.includes(text[pos]!)) throw new ProtocolError("the server sent more replies than commands");
+    if (!separators.includes(text[pos]!)) throw new ProtocolError("the server sent more replies than commands");
   }
   return replies;
 }

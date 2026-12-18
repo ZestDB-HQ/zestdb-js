@@ -1,11 +1,11 @@
-/** connect(), Client, Admin and Pipeline. */
+/** connect(), Client, Admin, Pipeline and Transaction. */
 
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import * as tls from "node:tls";
 import * as errors from "./errors.ts";
-import { buildFrame, decodeValue, encodeValue, parseEvent, parseReplies, quote, token } from "./protocol.ts";
+import { buildFrame, decodeValue, encodeValue, parseEvent, parseReplies, parseResults, quote, token } from "./protocol.ts";
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT,
@@ -890,6 +890,11 @@ export class Client extends Commands {
     return new Pipeline(this, options);
   }
 
+  /** Return a new Transaction, whose writes are applied together or not at all. */
+  transaction(): Transaction {
+    return new Transaction(this);
+  }
+
   /**
    * Follow the changes of the keys matching `pattern`, as they happen.
    *
@@ -1070,6 +1075,13 @@ export class Pipeline extends Commands<Pipeline> {
     return this;
   }
 
+  /** @internal Empty the queue and return it. */
+  _take(): [string, Convert<unknown>, readonly number[]][] {
+    const queue = this.#queue;
+    this.#queue = [];
+    return queue;
+  }
+
   /**
    * Send the queue in one frame and return one result per command, in order, each converted as the
    * matching Client method converts it. The queue is emptied, even when an error is thrown.
@@ -1080,8 +1092,7 @@ export class Pipeline extends Commands<Pipeline> {
    * @throws ConnectionError The connection failed; the commands are not replayed.
    */
   async execute(): Promise<unknown[]> {
-    const queue = this.#queue;
-    this.#queue = [];
+    const queue = this._take();
     if (!queue.length) return [];
     const replies = await this.#client._execute(queue.map(([command]) => command));
     const results: unknown[] = [];
@@ -1110,6 +1121,111 @@ export class Pipeline extends Commands<Pipeline> {
   /** The number of queued commands. */
   get length(): number {
     return this.#queue.length;
+  }
+
+  [Symbol.dispose](): void {
+    this.reset(); // a queue left unexecuted is discarded, never sent
+  }
+}
+
+// --- transaction ---------------------------------------------------------------------------------
+
+/**
+ * Writes applied together, or not at all. Create it with `client.transaction()`.
+ *
+ * Each method checks its arguments, queues the command and returns the transaction, so calls chain.
+ * Nothing is sent, and nothing is locked on the server, before `execute()`. Disposed with `using`, a
+ * queue left unexecuted is discarded.
+ */
+export class Transaction {
+  readonly #client: Client;
+  readonly #commands: Pipeline;
+
+  constructor(client: Client) {
+    this.#client = client;
+    this.#commands = new Pipeline(client);
+  }
+
+  /**
+   * Apply the transaction only if the stored text of `key` equals `expected`, byte for byte, or, with
+   * `null`, if the key does not exist.
+   */
+  check(key: string, expected: string | null): this {
+    this.#commands.check(key, expected);
+    return this;
+  }
+
+  /** Queue a `set()`. */
+  set(key: string, value: Value, options: SetOptions = {}): this {
+    this.#commands.set(key, value, options);
+    return this;
+  }
+
+  /** Queue a `getset()`. */
+  getset(key: string, newValue: Value, options: GetOptions = {}): this {
+    this.#commands.getset(key, newValue, options);
+    return this;
+  }
+
+  /** Queue a `delete()`. A missing key does not stop the transaction. */
+  delete(key: string): this {
+    this.#commands.delete(key);
+    return this;
+  }
+
+  /** Queue a `getdel()`. A missing key does not stop the transaction. */
+  getdel(key: string, options: GetOptions = {}): this {
+    this.#commands.getdel(key, options);
+    return this;
+  }
+
+  /**
+   * Send the transaction and return one result per command, in order, once it is applied. Each one is
+   * converted as the matching Client method converts it. The queue is emptied, even when an error is
+   * thrown. If an `after` trigger of the server fails, its error is in the list: the transaction stays
+   * applied.
+   *
+   * @throws TransactionConflictError A `check` failed, and nothing was applied: read the values again and retry.
+   * @throws WalWriteFailedError The transaction was applied but may be lost if the server crashes.
+   * @throws ZestError The server refused a command, the error's `command`, and nothing was applied.
+   * @throws ConnectionError The connection failed: the transaction was applied entirely, or not at all.
+   */
+  async execute(): Promise<unknown[]> {
+    const queue = this.#commands._take();
+    if (!queue.length) return [];
+    const commands = queue.map(([command]) => command);
+    const reply = (await this.#client._execute([["multi", ...commands].join("\n")]))[0]!;
+    if (!Array.isArray(reply.response)) {
+      const where = dict(reply) as { index?: number; message?: string };
+      const error = makeError(reply, where.index === undefined ? "multi" : commands[where.index]!);
+      error.message = where.message ?? "";
+      throw error;
+    }
+    const replies = parseResults(reply.rawResponse, queue.length);
+    const results = queue.map(([command, convert, accept], i) => {
+      try {
+        return finish(replies[i]!, command, convert, accept);
+      } catch (err) {
+        if (!(err instanceof errors.ZestError)) throw err;
+        return err;
+      }
+    });
+    if (reply.code !== 0) {
+      const error = makeError(reply, "multi");
+      error.results = results;
+      throw error;
+    }
+    return results;
+  }
+
+  /** Empty the queue without sending anything. */
+  reset(): void {
+    this.#commands.reset();
+  }
+
+  /** The number of queued commands. */
+  get length(): number {
+    return this.#commands.length;
   }
 
   [Symbol.dispose](): void {

@@ -266,6 +266,61 @@ describe("client", () => {
   });
 });
 
+// --- transaction ---------------------------------------------------------------------------------
+
+describe("transaction", () => {
+  test("is applied together", async () => {
+    await client.set("alice", "100");
+    await client.set("job", '{"id":  1}');
+    const t = client.transaction().check("alice", "100").check("bob", null);
+    t.set("alice", 80).set("bob", { a: 1 }, { ttl: 60 }).getset("alice", "70");
+    t.getdel("job", { raw: true }).getdel("job", { default: "?" }).delete("nothing");
+    assert.equal(t.length, 8);
+    assert.deepEqual(await t.execute(), [true, true, null, null, 80, '{"id":  1}', "?", false]);
+    assert.equal(t.length, 0);
+    assert.deepEqual(await t.execute(), []);
+    assert.deepEqual(server.commands.at(-1)!.split("\n"), [
+      "multi",
+      'check alice "100"',
+      "check bob absent",
+      'set alice "80"',
+      'setex bob 60 "{\\"a\\":1}"',
+      'getset alice "70"',
+      "getdel job",
+      "getdel job",
+      "del nothing",
+    ]);
+  });
+
+  test("conflict", async () => {
+    await client.set("alice", "50");
+    const t = client.transaction().set("bob", "1").check("alice", "100");
+    await assert.rejects(t.execute(), (err: unknown) => {
+      assert.ok(err instanceof zestdb.TransactionConflictError);
+      assert.equal(err.code, zestdb.ReturnCode.TRANSACTION_CONFLICT);
+      assert.equal(err.index, 1);
+      assert.equal(err.command, 'check alice "100"');
+      return true;
+    });
+    assert.equal(t.length, 0);
+    assert.equal(await client.get("bob"), null);
+  });
+
+  test("refused by the server", async () => {
+    await assert.rejects(client.transaction().set("a", "1").set("b", "").execute(), (err: unknown) => {
+      assert.ok(err instanceof zestdb.EmptyValueError);
+      assert.equal(err.command, 'set b ""');
+      return true;
+    });
+    assert.equal(await client.get("a"), null);
+  });
+
+  test("arguments are checked when queued", () => {
+    assert.throws(() => client.transaction().set("a key", "1"), RangeError);
+    assert.deepEqual(server.commands, []);
+  });
+});
+
 // --- pipeline ------------------------------------------------------------------------------------
 
 describe("pipeline", () => {

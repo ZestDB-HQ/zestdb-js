@@ -11,6 +11,7 @@ import { connect, Match, Role } from "zestdb-js";
 - [Client](#client)
 - [Admin](#admin)
 - [Pipeline](#pipeline)
+- [Transaction](#transaction)
 - [Observer](#observer)
 - [Module functions](#module-functions)
 - [Enums](#enums)
@@ -122,6 +123,14 @@ Return a new Pipeline that sends its commands in one frame through this client.
 **Arguments**
 
 - `raiseOnError`: If true (the default), `execute()` rejects with the first error; otherwise errors are returned in the result list.
+
+#### `client.transaction()`
+
+```ts
+client.transaction(): Transaction
+```
+
+Return a new [Transaction](#transaction), whose writes are applied together or not at all.
 
 #### `client.observe()`
 
@@ -779,6 +788,40 @@ The admin commands of a pipeline, reached as `pipeline.admin`.
 
 Each method queues its command in the pipeline and returns the pipeline, like Pipeline's own methods.
 
+## Transaction
+
+Writes applied together, or not at all. Create it with `client.transaction()`.
+
+Each method checks its arguments, queues the command and returns the transaction, so calls chain. An invalid argument throws at once. Nothing is sent, and nothing is locked on the server, before `execute()`. Disposed with `using`, a queue left unexecuted is discarded.
+
+| Method | Effect |
+| --- | --- |
+| `transaction.check(key, expected)` | Apply the transaction only if the stored text of `key` equals `expected`, or, with `null`, if the key does not exist. |
+| `transaction.set(key, value, options?)` | Queue a [`set()`](#clientset). |
+| `transaction.getset(key, newValue, options?)` | Queue a [`getset()`](#clientgetset). |
+| `transaction.delete(key)` | Queue a [`delete()`](#clientdelete). A missing key does not stop the transaction. |
+| `transaction.getdel(key, options?)` | Queue a [`getdel()`](#clientgetdel). A missing key does not stop the transaction. |
+| `transaction.reset()` | Empty the queue without sending anything. |
+
+`transaction.length` is the number of queued commands.
+
+#### `transaction.execute()`
+
+```ts
+transaction.execute(): Promise<unknown[]>
+```
+
+Send the transaction and resolve one result per command, in order, once it is applied.
+
+Each result is converted as the matching Client method converts it. The queue is emptied, even when the call rejects. If an `after` trigger of the server fails, its error is in the list: the transaction stays applied.
+
+**Rejects with**
+
+- `TransactionConflictError`: A `check` failed, and nothing was applied: read the values again and retry. Its `index` property is the position of the `check`, from 0.
+- `WalWriteFailedError`: The transaction was applied but may be lost if the server crashes.
+- `ZestError`: The server refused a command, the error's `command`, and nothing was applied.
+- `ConnectionError`: The connection failed: the transaction was applied entirely, or not at all.
+
 ## Observer
 
 The changes of some keys, on a connection of its own. Create it with `client.observe()`.
@@ -1097,6 +1140,7 @@ Error
 | 208 | `ValueMismatchError` | `DataError` | `cas`, `delif` or `check` found another value. `cas()`, `deleteIf()` and `check()` resolve false instead; seen via `executeCommand()`. |
 | 209 | `ArchiveNotFoundError` | `DataError` | `restore`: no such archive in `ArchiveStoragePath`. |
 | 210 | `InvalidArchiveError` | `DataError` | `restore`: the archive is unreadable or unsafe; the database is left unchanged. |
+| 211 | `TransactionConflictError` | `DataError` | A `check` of a transaction failed, and nothing was applied. Read the values again and retry. |
 | 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures. |
 | 301 | `PermissionDeniedError` | `AccessError` | The user's role does not allow this command. |
 | 302 | `SessionRevokedError` | `AccessError` | The user was deleted or its password changed; the connection is closed. |

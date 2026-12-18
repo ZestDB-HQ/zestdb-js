@@ -11,6 +11,7 @@ This guide walks through the `zestdb-js` package. Every function, class and erro
 - [Following changes](#following-changes)
 - [Lua functions](#lua-functions)
 - [Pipelines](#pipelines)
+- [Transactions](#transactions)
 - [Administration](#administration)
 - [Errors](#errors)
 - [Connections and concurrency](#connections-and-concurrency)
@@ -134,7 +135,7 @@ await client.check("balance", "80");   // true if the stored text is exactly "80
 await client.check("balance", null);   // true if the key does not exist
 ```
 
-It only tells what was true when it ran: another client can change the key right after. To write only if a value has not changed, use `cas`, which compares and writes at once. `check` needs a ZestDB server that has the `check` command.
+It only tells what was true when it ran: another client can change the key right after. To write only if a value has not changed, use `cas`, which compares and writes at once, or a [transaction](#transactions). `check` needs a ZestDB server that has the `check` command.
 
 ### One-time tokens and simple queues
 
@@ -273,7 +274,7 @@ A failing function rejects with `ScriptError`, `TriggerRejectedError` or `Script
 
 ## Pipelines
 
-A pipeline queues commands and sends them in one frame: one round trip, and one WAL write on the server. It is not a transaction: each command succeeds or fails on its own.
+A pipeline queues commands and sends them in one frame: one round trip, and one WAL write on the server. It is not a [transaction](#transactions): each command succeeds or fails on its own.
 
 ```js
 const p = client.pipeline();
@@ -285,6 +286,34 @@ await p.execute();        // [null, 2, 2, false]
 - `execute()` resolves one result per command, converted as the client would. The queue is then empty.
 - By default `execute()` rejects with the first error, with every result in its `.results` property. With `client.pipeline({ raiseOnError: false })`, failed commands appear in the list as errors instead.
 - `pipeline.length` is the number of queued commands, and `pipeline.reset()` empties the queue. With `using p = client.pipeline()` (Node.js 24), a queue left unexecuted at the end of the block is discarded: nothing is sent.
+
+## Transactions
+
+A transaction applies several writes together, or none of them. Read the values, compute the new ones, then `check` that nobody changed them meanwhile:
+
+```js
+async function transfer(client, source, target, amount) {
+  while (true) {
+    const a = await client.get(source, { raw: true });
+    const b = await client.get(target, { raw: true });
+    const t = client.transaction().check(source, a).check(target, b);
+    t.set(source, Number(a) - amount).set(target, Number(b) + amount);
+    try {
+      return await t.execute();      // [true, true, null, null]
+    } catch (err) {
+      if (!(err instanceof TransactionConflictError)) throw err;
+      // another client changed one of them: read again
+    }
+  }
+}
+```
+
+- It accepts `check`, `set`, `getset`, `delete` and `getdel`. They run in order, and each one sees the changes of the ones before it.
+- `check` compares the stored text: read it with `{ raw: true }`. `check(key, null)`, which is also what `get` gives for a missing key, requires that the key does not exist.
+- `execute()` resolves one result per command, converted as the client would. If it rejects with a server error, nothing was applied, except with `WalWriteFailedError`; the error's `command` is the one that stopped the transaction.
+- Nothing is locked between your reads and `execute()`, so a client that crashes blocks nobody. If many clients change the same key, they retry often: for a counter, use `incr`.
+
+It needs a ZestDB server that has the `multi` command.
 
 ## Administration
 

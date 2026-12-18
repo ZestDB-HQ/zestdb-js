@@ -2,7 +2,7 @@
 
 import { createRequire } from "node:module";
 
-export { Admin, Client, Observer, Pipeline, PipelineAdmin, connect, replicationLag } from "./client.ts";
+export { Admin, Client, Observer, Pipeline, PipelineAdmin, Transaction, connect, replicationLag } from "./client.ts";
 export type { ConnectOptions, GetOptions, LimitOptions, ObserveOptions, PageOptions, PipelineOptions, SetOptions } from "./client.ts";
 export * from "./errors.ts";
 export { quote, token } from "./protocol.ts";
