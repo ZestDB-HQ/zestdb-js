@@ -132,6 +132,11 @@ export class FakeServer {
         return store.has(key) ? reply(0, store.get(key), 1) : reply(200);
       case "del":
         return store.delete(key) ? reply(0, "", 1) : reply(200);
+      case "delif":
+        if (!store.has(key)) return reply(200);
+        if (store.get(key) !== values[0]) return reply(208);
+        store.delete(key);
+        return reply(0, "", 1);
       case "setnx":
         if (store.has(key)) return reply(207);
         store.set(key, values[0]!);

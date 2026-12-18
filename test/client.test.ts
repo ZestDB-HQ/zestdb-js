@@ -160,6 +160,31 @@ describe("client", () => {
     await assert.rejects(client.cas("balance", 80 as unknown as string, "1"), TypeError);
   });
 
+  test("deleteIf", async () => {
+    await client.set("lock", 'me "1"');
+    assert.equal(await client.deleteIf("lock", "you"), false);
+    assert.equal(await client.deleteIf("lock", 'me "1"'), true);
+    assert.equal(await client.deleteIf("lock", 'me "1"'), false);
+    await assert.rejects(client.deleteIf("lock", 1 as unknown as string), TypeError);
+  });
+
+  test("page and lock options build the right command", async () => {
+    const { PREFIX } = zestdb.Match;
+    await client.setnx("lock", "me", { ttl: 2 });
+    await client.getBy(PREFIX, "user:", { limit: 2, after: "user:1" });
+    const p = client.pipeline({ raiseOnError: false });
+    await p.keys(null, null, { limit: 2, after: "b" }).keys(PREFIX, "a", { after: "b" }).execute();
+    assert.deepEqual(server.commands, [
+      'setnx lock "me" ex 2',
+      "getby sw user: lim 2 after user:1",
+      "keys lim 2 after b",
+      "keys sw a after b",
+    ]);
+    await assert.rejects(client.keys(null, null, { after: "" }), RangeError);
+    await assert.rejects(client.keys(null, null, { after: "a b" }), RangeError);
+    await assert.rejects(client.setnx("lock", "me", { ttl: 0 }), RangeError);
+  });
+
   test("TTL forms build the right command", async () => {
     await client.set("a", "1", { ttl: 2 });
     const when = new Date(Date.UTC(2030, 0, 1));

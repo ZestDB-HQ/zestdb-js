@@ -88,6 +88,17 @@ function limit(limit: number | null | undefined): string {
   return limit == null ? "" : ` lim ${positiveInt(limit, "limit")}`;
 }
 
+function page(options: PageOptions): string {
+  return limit(options.limit) + (options.after == null ? "" : ` after ${word(options.after, "after")}`);
+}
+
+function expectedText(expected: unknown): string {
+  if (typeof expected !== "string") {
+    throw new TypeError("expected must be a string: the server compares the stored text byte for byte");
+  }
+  return quote(expected);
+}
+
 function amount(amount: unknown): string {
   if (typeof amount === "bigint" || (typeof amount === "number" && Number.isInteger(amount))) return String(amount);
   throw new TypeError(`amount must be an integer, not ${String(amount)}`);
@@ -174,6 +185,11 @@ export interface LimitOptions {
   limit?: number | null;
 }
 
+export interface PageOptions extends LimitOptions {
+  /** Return only the keys that sort after this one: the last key of the previous page. */
+  after?: string | null;
+}
+
 /**
  * The regular commands. A Client runs each one and resolves its result; a Pipeline queues it and
  * returns itself. Arguments are checked before anything is sent.
@@ -222,13 +238,13 @@ export abstract class Commands<P = never> {
   }
 
   /** Return the live keys, sorted, or the keys matching `pattern`. `limit` keeps only the smallest keys. */
-  keys(match?: Match | string | null, pattern_?: string | null, options: LimitOptions = {}): Out<P, string[]> {
-    return this._run(() => `keys${pattern(match, pattern_, true)}${limit(options.limit)}`, list);
+  keys(match?: Match | string | null, pattern_?: string | null, options: PageOptions = {}): Out<P, string[]> {
+    return this._run(() => `keys${pattern(match, pattern_, true)}${page(options)}`, list);
   }
 
-  /** Return the entries whose key matches `pattern`, values decoded like `get()`. `limit` counts across all shards. */
-  getBy(match: Match | string, pattern_: string, options: LimitOptions = {}): Out<P, Record<string, Value>> {
-    return this._run(() => `getby${pattern(match, pattern_)}${limit(options.limit)}`, entries);
+  /** Return the entries whose key matches `pattern`, values decoded like `get()`. `limit` keeps only the smallest keys. */
+  getBy(match: Match | string, pattern_: string, options: PageOptions = {}): Out<P, Record<string, Value>> {
+    return this._run(() => `getby${pattern(match, pattern_)}${page(options)}`, entries);
   }
 
   /** Return the database summary. Allowed to the read role. */
@@ -262,9 +278,17 @@ export abstract class Commands<P = never> {
     }, none);
   }
 
-  /** Store `value` under `key` only if the key does not exist. Return true if the key was created. */
-  setnx(key: string, value: Value): Out<P, boolean> {
-    return this._run(() => `setnx ${word(key, "key")} ${quote(encodeValue(value))}`, found, [207]);
+  /**
+   * Store `value` under `key` only if the key does not exist. With `ttl`, the key expires after this
+   * many seconds. Return true if the key was created.
+   */
+  setnx(key: string, value: Value, options: Pick<SetOptions, "ttl"> = {}): Out<P, boolean> {
+    const { ttl = null } = options;
+    return this._run(
+      () => `setnx ${word(key, "key")} ${quote(encodeValue(value))}${ttl === null ? "" : ` ex ${seconds(ttl)}`}`,
+      found,
+      [207],
+    );
   }
 
   /**
@@ -272,12 +296,11 @@ export abstract class Commands<P = never> {
    * byte. The TTL is kept. Return true if the value was replaced.
    */
   cas(key: string, expected: string, newValue: Value): Out<P, boolean> {
-    return this._run(() => {
-      if (typeof expected !== "string") {
-        throw new TypeError("expected must be a string: the server compares the stored text byte for byte");
-      }
-      return `cas ${word(key, "key")} ${quote(expected)} ${quote(encodeValue(newValue))}`;
-    }, found, [208]);
+    return this._run(
+      () => `cas ${word(key, "key")} ${expectedText(expected)} ${quote(encodeValue(newValue))}`,
+      found,
+      [208],
+    );
   }
 
   /**
@@ -299,6 +322,14 @@ export abstract class Commands<P = never> {
   /** Delete `key`. Return true if it existed. */
   delete(key: string): Out<P, boolean> {
     return this._run(() => `del ${word(key, "key")}`, found, [200]);
+  }
+
+  /**
+   * Delete `key` only if the stored text equals `expected`, byte for byte. Return true if it was
+   * deleted, false if the value differed or the key did not exist.
+   */
+  deleteIf(key: string, expected: string): Out<P, boolean> {
+    return this._run(() => `delif ${word(key, "key")} ${expectedText(expected)}`, found, [200, 208]);
   }
 
   /** Make `key` expire after `seconds`. Return false if the key does not exist. */

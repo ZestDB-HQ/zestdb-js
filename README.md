@@ -34,7 +34,7 @@ try {
   console.log(await client.get("absent", { default: "?" })); // '?'
 
   await client.incr("visits");
-  if (!(await client.setnx("lock:job", "me"))) {
+  if (!(await client.setnx("lock:job", "me", { ttl: 30 }))) {
     console.log("already taken");
   }
 

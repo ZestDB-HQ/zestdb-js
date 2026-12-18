@@ -116,9 +116,7 @@ await client.incr("visits");          // 1: a missing key counts as 0
 await client.incr("visits", 10);      // 11
 await client.decr("stock:42");
 
-if (await client.setnx("lock:job", "worker-1")) {   // true only if the key was absent
-  // ...
-}
+await client.setnx("user:1", "Bob");  // true only if the key was absent
 
 await client.set("balance", "100");
 await client.cas("balance", "100", "80");  // true: replaced
@@ -126,6 +124,25 @@ await client.cas("balance", "100", "60");  // false: the value is now "80"
 ```
 
 `cas` compares the stored text byte for byte, so `expected` must be a string. `incr` and `decr` keep the key's TTL. They take a number or a `bigint` amount and resolve a number, so results beyond `Number.MAX_SAFE_INTEGER` lose precision.
+
+### Locks
+
+`setnx` with a `ttl` and `deleteIf` make a lock shared by several clients:
+
+```js
+import { randomUUID } from "node:crypto";
+
+const me = `worker:${randomUUID()}`;                 // a value no other holder uses
+if (await client.setnx("lock:report", me, { ttl: 30 })) {
+  try {
+    // ...                                           // must take less than 30 s
+  } finally {
+    await client.deleteIf("lock:report", me);        // only if the lock is still ours
+  }
+}
+```
+
+The lock expires on its own if its holder crashes. Past the TTL another client can take it, and `deleteIf` then gives `false` and leaves it. Both need a ZestDB server that has the `delif` command.
 
 ## Pattern commands
 
@@ -152,6 +169,27 @@ await client.deleteBy(Match.REGEX, "^tmp:[0-9]+$");         // how many keys wer
 ```
 
 `Match.EXACT` needs a server that has the `eq` mode (the same versions as `observe`).
+
+### Reading page by page
+
+`keys` and `getBy` return the smallest keys first when they have a `limit`. Give the last key of a page as `after` to get the next one, until a page is empty:
+
+```js
+let after = null;
+while (true) {
+  const entries = Object.entries(await client.getBy(Match.PREFIX, "user:", { limit: 1000, after }));
+  if (entries.length === 0) break;
+  for (const [key, value] of entries) {
+    // ...
+  }
+  after = entries.at(-1)[0];
+}
+```
+
+A key present from the first page to the last is returned exactly once. Each page scans all the keys in the server's memory, so prefer large pages.
+
+- JavaScript objects always list keys made only of digits (`"42"`) first, in numeric order, so the last key of a `getBy` page is then not the right one. Page such keys with `keys`, which gives an array in the server's order.
+- `after` needs a ZestDB server that has the `delif` command: an older one ignores it in `getBy` and would answer the first page forever.
 
 ## Following changes
 
@@ -278,7 +316,7 @@ try {
 | `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
 | `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
 
-The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get` and `false` for `delete`, `expire`, `expireat` and `persist`; a refused `setnx` or `cas` gives `false`.
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get` and `false` for `delete`, `deleteIf`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf` gives `false`.
 
 `err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
 

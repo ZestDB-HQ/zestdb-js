@@ -223,7 +223,7 @@ Resolve the number of live keys, or of the keys matching `pattern`. Values are n
 #### `client.keys()`
 
 ```ts
-client.keys(match?: Match | string | null, pattern?: string | null, options?: { limit?: number | null }): Promise<string[]>
+client.keys(match?: Match | string | null, pattern?: string | null, options?: { limit?: number | null; after?: string | null }): Promise<string[]>
 ```
 
 Resolve the live keys, sorted, or the keys matching `pattern`. Values are not read.
@@ -233,11 +233,12 @@ Resolve the live keys, sorted, or the keys matching `pattern`. Values are not re
 - `match`: How `pattern` selects keys. Give both `match` and `pattern`, or neither (`null`).
 - `pattern`: The pattern, without whitespace.
 - `limit`: Return only the `limit` smallest keys.
+- `after`: Return only the keys that sort after this one: the last key of the previous page.
 
 #### `client.getBy()`
 
 ```ts
-client.getBy(match: Match | string, pattern: string, options?: { limit?: number | null }): Promise<Record<string, Value>>
+client.getBy(match: Match | string, pattern: string, options?: { limit?: number | null; after?: string | null }): Promise<Record<string, Value>>
 ```
 
 Resolve the entries whose key matches `pattern`, as an object from key to value, values decoded like `get()`.
@@ -246,7 +247,8 @@ Resolve the entries whose key matches `pattern`, as an object from key to value,
 
 - `match`: How `pattern` selects keys.
 - `pattern`: The pattern, without whitespace.
-- `limit`: Return at most `limit` entries, counted across all shards.
+- `limit`: Return only the entries of the `limit` smallest keys.
+- `after`: Return only the keys that sort after this one: the last key of the previous page.
 
 #### `client.info()`
 
@@ -290,10 +292,16 @@ A string is stored as is; any other value as JSON.
 #### `client.setnx()`
 
 ```ts
-client.setnx(key: string, value: Value): Promise<boolean>
+client.setnx(key: string, value: Value, options?: { ttl?: Duration | null }): Promise<boolean>
 ```
 
 Store `value` under `key` only if the key does not exist; an expired key counts as absent.
+
+**Arguments**
+
+- `key`: The key.
+- `value`: The value, converted like in `set()`.
+- `ttl`: Expire the key after this many seconds, set along with the value.
 
 **Resolves**
 
@@ -360,6 +368,27 @@ client.delete(key: string): Promise<boolean>
 ```
 
 Delete `key`. Resolve true if it existed.
+
+#### `client.deleteIf()`
+
+```ts
+client.deleteIf(key: string, expected: string): Promise<boolean>
+```
+
+Delete `key` only if its value currently equals `expected`.
+
+**Arguments**
+
+- `key`: The key.
+- `expected`: The stored text, compared byte for byte.
+
+**Resolves**
+
+True if the key was deleted, false if its value differed or it did not exist.
+
+**Rejects with**
+
+- `TypeError`: `expected` is not a string.
 
 #### `client.expire()`
 
@@ -1014,7 +1043,7 @@ Error
 | 205 | `NotAnIntegerError` | `DataError` | `incr` / `decr` on a value that is not a 64-bit integer; it is left unchanged. |
 | 206 | `IntegerOverflowError` | `DataError` | `incr` / `decr` would leave the 64-bit integer range; the value is left unchanged. |
 | 207 | `KeyExistsError` | `DataError` | `setnx` on an existing key. `setnx()` resolves false instead; seen via `executeCommand()`. |
-| 208 | `ValueMismatchError` | `DataError` | `cas` found another value. `cas()` resolves false instead; seen via `executeCommand()`. |
+| 208 | `ValueMismatchError` | `DataError` | `cas` or `delif` found another value. `cas()` and `deleteIf()` resolve false instead; seen via `executeCommand()`. |
 | 209 | `ArchiveNotFoundError` | `DataError` | `restore`: no such archive in `ArchiveStoragePath`. |
 | 210 | `InvalidArchiveError` | `DataError` | `restore`: the archive is unreadable or unsafe; the database is left unchanged. |
 | 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures. |
@@ -1079,6 +1108,7 @@ These are TypeScript types only; they do not exist at runtime.
 | `ConnectOptions` | | The options of [`connect()`](#connect). |
 | `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget). |
 | `SetOptions` | `{ ttl?, expireAt? }` | The options of [`client.set()`](#clientset). |
-| `LimitOptions` | `{ limit? }` | The options of `keys()`, `getBy()`, `setBy()` and `deleteBy()`. |
+| `LimitOptions` | `{ limit? }` | The options of `setBy()` and `deleteBy()`. |
+| `PageOptions` | `{ limit?, after? }` | The options of `keys()` and `getBy()`. |
 | `ObserveOptions` | `{ on?, raw? }` | The options of [`client.observe()`](#clientobserve). |
 | `PipelineOptions` | `{ raiseOnError? }` | The options of [`client.pipeline()`](#clientpipeline). |
