@@ -8,6 +8,7 @@ This guide walks through the `zestdb-js` package. Every function, class and erro
 - [Expiration](#expiration)
 - [Atomic operations](#atomic-operations)
 - [Pattern commands](#pattern-commands)
+- [Following changes](#following-changes)
 - [Lua functions](#lua-functions)
 - [Pipelines](#pipelines)
 - [Administration](#administration)
@@ -132,6 +133,7 @@ await client.cas("balance", "100", "60");  // false: the value is now "80"
 
 | Match | Selects keys that |
 | --- | --- |
+| `Match.EXACT` | equal the pattern |
 | `Match.PREFIX` | start with the pattern |
 | `Match.SUFFIX` | end with the pattern |
 | `Match.CONTAINS` | contain the pattern |
@@ -148,6 +150,53 @@ await client.getBy(Match.PREFIX, "user:");                  // { 'user:1': {...}
 await client.setBy(Match.SUFFIX, ":status", "paid");        // how many keys changed
 await client.deleteBy(Match.REGEX, "^tmp:[0-9]+$");         // how many keys were deleted
 ```
+
+`Match.EXACT` needs a server that has the `eq` mode (the same versions as `observe`).
+
+## Following changes
+
+`observe()` gives each change of the matching keys as it happens. The loop waits for the next one:
+
+```js
+import { EventType, Match } from "zestdb-js";
+
+for await (const event of await client.observe(Match.PREFIX, "sensor:")) {
+  if (event.type === EventType.SET) {
+    console.log(event.key, "=", event.value); // decoded like get(); { raw: true } for the stored text
+  } else {
+    console.log(event.key, "deleted");
+  }
+}
+```
+
+`{ on: "set" }` or `{ on: "del" }` receives only one kind of event. The `read` role is enough. `expire`, `persist` and a key that expires give no event.
+
+Each observer has its own connection, so `client` stays usable inside the loop; it counts in the server's `MaxConnections`. Leaving the loop closes it. To end the loop from elsewhere, keep the observer and call `close()` on it.
+
+If the connection is lost, the loop rejects with `ConnectionError`. The client does not reconnect by itself, because the changes made meanwhile are lost. To keep a copy up to date, start observing before reading the current state, and do both again after an error:
+
+```js
+import { setTimeout as sleep } from "node:timers/promises";
+
+while (true) {
+  let stream;
+  try {
+    stream = await client.observe(Match.PREFIX, "config:");
+    const cache = new Map(Object.entries(await client.getBy(Match.PREFIX, "config:")));
+    for await (const event of stream) {
+      if (event.type === EventType.SET) cache.set(event.key, event.value);
+      else cache.delete(event.key);
+    }
+  } catch (err) {
+    if (!(err instanceof zestdb.ConnectionError)) throw err;
+    await sleep(1000);
+  } finally {
+    stream?.close();
+  }
+}
+```
+
+The server closes the connection when it stops, after a `restore`, when the user is deleted or changes password, and when more than 16 MiB of events wait to be read: keep the loop fast.
 
 ## Lua functions
 
@@ -272,6 +321,7 @@ The two clients have the same commands, errors and behavior. What changes follow
 | `expire_at=datetime(..., tzinfo=UTC)` | `{ expireAt: new Date(...) }` or milliseconds |
 | `ValueError` | `RangeError` |
 | `with zestdb.connect(...) as client:` | `await using client = await zestdb.connect(...)` |
+| `with client.observe(...) as stream:` then `for event in stream:` | `for await (const event of await client.observe(...))` |
 | `len(pipeline)` | `pipeline.length` |
 | `warnings.filterwarnings(...)` | `process.on("warning", ...)` or `node --no-warnings` |
 | `zestdb.__version__` | `zestdb.version` |

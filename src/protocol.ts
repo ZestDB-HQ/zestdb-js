@@ -2,7 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { ProtocolError } from "./errors.ts";
-import { Reply } from "./types.ts";
+import { EventType, Reply, type Event, type Value } from "./types.ts";
 
 /** Put a value between double quotes, escaping `\` and `"` the way the server reads them. */
 export function quote(value: string): string {
@@ -79,6 +79,28 @@ export function parseReplies(data: Buffer, count: number): Reply[] | null {
     if (!WHITESPACE.includes(text[pos]!)) throw new ProtocolError("the server sent more replies than commands");
   }
   return replies;
+}
+
+/** Parse one line of an `observe` stream; with `raw`, the value is left as the stored text. */
+export function parseEvent(line: Buffer, raw: boolean): Event {
+  const text = line.toString("utf8");
+  let obj: any;
+  try {
+    obj = JSON.parse(text);
+  } catch {
+    // reported below
+  }
+  const isSet = obj?.event === EventType.SET;
+  if (
+    (!isSet && obj?.event !== EventType.DELETE) ||
+    typeof obj.key !== "string" ||
+    typeof obj.seq !== "number" ||
+    (isSet && typeof obj.value !== "string")
+  ) {
+    throw new ProtocolError(`unexpected event: ${JSON.stringify(text.slice(0, 200))}`);
+  }
+  const value = isSet ? (raw ? obj.value : (decodeValue(obj.value) as Value)) : null;
+  return { type: obj.event, key: obj.key, value, seq: obj.seq };
 }
 
 /** The index just past the JSON object starting at `start`, or null if it is not complete yet. */

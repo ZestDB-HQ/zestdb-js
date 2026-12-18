@@ -11,6 +11,7 @@ import { connect, Match, Role } from "zestdb-js";
 - [Client](#client)
 - [Admin](#admin)
 - [Pipeline](#pipeline)
+- [Observer](#observer)
 - [Module functions](#module-functions)
 - [Enums](#enums)
 - [Result objects](#result-objects)
@@ -122,6 +123,28 @@ Return a new Pipeline that sends its commands in one frame through this client.
 
 - `raiseOnError`: If true (the default), `execute()` rejects with the first error; otherwise errors are returned in the result list.
 
+#### `client.observe()`
+
+```ts
+client.observe(match: Match, keys: string, options?: { on?: EventType | null; raw?: boolean }): Promise<Observer>
+```
+
+Follow the changes of the matching keys, as they happen.
+
+Opens a connection of its own, with this client's credentials: the client stays usable, and closing it does not close the observer. Every change made after the promise resolves is received.
+
+**Arguments**
+
+- `match`: How `keys` selects keys.
+- `keys`: The pattern, without whitespace.
+- `on`: Receive only the writes (`"set"`) or only the deletions (`"del"`); `null` (the default) for both.
+- `raw`: Give the stored text exactly, without JSON decoding.
+
+**Rejects with**
+
+- `InvalidRegexError`: The server refused the regex, or does not know this `match`.
+- `UnknownCommandError`: The server is too old for `observe`.
+
 #### `client.executeCommand()`
 
 ```ts
@@ -130,7 +153,7 @@ client.executeCommand(command: string): Promise<Reply>
 
 Send a raw command, written as the server reads it, and resolve its reply.
 
-A non-zero return code does not reject; a lost connection still rejects with ConnectionError. Use it for commands this client does not cover yet.
+A non-zero return code does not reject; a lost connection still rejects with ConnectionError. Use it for commands this client does not cover yet, but never for `observe`: the connection would turn into a stream of events. Use `observe()`.
 
 #### `client.close()`
 
@@ -676,6 +699,30 @@ The admin commands of a pipeline, reached as `pipeline.admin`.
 
 Each method queues its command in the pipeline and returns the pipeline, like Pipeline's own methods.
 
+## Observer
+
+The changes of some keys, on a connection of its own. Create it with `client.observe()`.
+
+Iterate it with `for await`: each turn waits for the next change and gives an [`Event`](#event). Leaving the loop closes the connection, as do `close()` and `using`.
+
+A lost connection rejects with ConnectionError (TimeoutError if the server went silent) and ends the observer. It never reconnects by itself, as the changes made meanwhile would be missed without notice: observe again, then read the keys again. The server also closes the connection after a `restore`, when the user is deleted or changes password, and when the events are read too slowly.
+
+#### `observer.next()`
+
+```ts
+observer.next(): Promise<IteratorResult<Event, undefined>>
+```
+
+Wait for the next change. `done` is true once the observer is closed.
+
+#### `observer.close()`
+
+```ts
+observer.close(): void
+```
+
+Close the connection and end the iteration in progress. Calling it again does nothing.
+
 ## Module functions
 
 ### `quote()`
@@ -724,14 +771,24 @@ const m: Match = Match.PREFIX; // "sw"
 
 ### `Match`
 
-How a pattern selects keys in `count`, `keys`, `getBy`, `setBy` and `deleteBy`.
+How a pattern selects keys in `count`, `keys`, `getBy`, `setBy`, `deleteBy` and `observe`.
 
 | Member | Value | Meaning |
 | --- | --- | --- |
+| `EXACT` | `"eq"` | The key equals the pattern. |
 | `PREFIX` | `"sw"` | The key starts with the pattern. |
 | `SUFFIX` | `"ew"` | The key ends with the pattern. |
 | `CONTAINS` | `"ct"` | The key contains the pattern. |
 | `REGEX` | `"re"` | The whole key matches an ECMAScript regex, without back-references. |
+
+### `EventType`
+
+What happened to a key, in an `Event`.
+
+| Member | Value | Meaning |
+| --- | --- | --- |
+| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `incr`, `setBy`, a script... |
+| `DELETE` | `"del"` | The key was deleted, by `delete` or `deleteBy`. A key that expires gives no event. |
 
 ### `Role`
 
@@ -798,6 +855,17 @@ One server reply, as resolved by `client.executeCommand()`.
 *Getter* → `boolean`
 
 True if the command succeeded (code 0).
+
+### `Event`
+
+Properties: `type, key, value, seq`
+
+A change of a key, received from `client.observe()`.
+
+- `type`: Whether a value was written or the key deleted.
+- `key`: The key.
+- `value`: The new value, decoded like `get()`; `null` for a deletion. A stored `null` also gives `null`: check `type`.
+- `seq`: The sequence number of the write. It grows with gaps, and starts over when the server restarts.
 
 ### `Info`
 
@@ -930,7 +998,7 @@ Error
 | 103 | `MissingValueError` | `RequestError` | The command needs a value, or `script load` needs the code. |
 | 104 | `MissingPatternError` | `RequestError` | A mode was given without a pattern. |
 | 105 | `MissingArgumentsError` | `RequestError` | Not enough arguments. |
-| 106 | `InvalidModeError` | `RequestError` | The `delby` mode is not `re`, `sw`, `ct` or `ew`. |
+| 106 | `InvalidModeError` | `RequestError` | The `delby` mode is not one of `Match`, or what `observe` should report is not `set` or `del`. |
 | 107 | `InvalidRegexError` | `RequestError` | Invalid mode, or a regex that is invalid, too complex or uses back-references. |
 | 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number. |
 | 109 | `InvalidTtlError` | `RequestError` | The TTL is not a positive integer. |
@@ -989,6 +1057,7 @@ Error
 | `DEFAULT_PORT` | `7321` | The server's default TCP port (`DBPort`). |
 | `DEFAULT_TIMEOUT` | `5` | Default timeout, in seconds, for connecting and for each reply. |
 | `MAX_KEY_SIZE` | `256` | The server's internal key size limit, in UTF-8 bytes; the configured `MaxKeySize` may be lower. |
+| `OBSERVE_TIMEOUT` | `5` | Seconds without anything from the server, which sends a heartbeat every second, before `observe()` gives up. |
 | `MAX_USERNAME_LENGTH` | `64` | Longest user name the server accepts. |
 | `MAX_REQUEST_SIZE` | `64 * 1024 * 1024` | Largest request payload after authentication, in bytes. |
 | `MAX_AUTH_REQUEST_SIZE` | `1024 * 1024` | Largest request payload before authentication, in bytes. |

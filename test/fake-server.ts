@@ -51,6 +51,9 @@ export class FakeServer {
   /** When true, commands are recorded but never answered. */
   silent = false;
   port = 0;
+  observers: net.Socket[] = [];
+  /** Sent along with the reply to `observe`. */
+  eventsWithReply = "";
   readonly #sockets = new Set<net.Socket>();
   readonly #server = net.createServer((socket) => this.#serve(socket));
 
@@ -101,6 +104,11 @@ export class FakeServer {
           continue;
         }
         this.commands.push(...commands);
+        if (commands[0]!.startsWith("observe ") && !commands[0]!.endsWith(" (")) {
+          this.observers.push(socket);
+          socket.write(reply() + "\n" + this.eventsWithReply);
+          continue;
+        }
         if (!this.silent) socket.write(commands.map((c) => this.handle(c)).join("\r\n\r\n") + "\n");
       }
     });
@@ -152,6 +160,8 @@ export class FakeServer {
           .map(([k, v]) => ({ [k]: v }));
         return reply(0, JSON.stringify(items), items.length);
       }
+      case "observe":
+        return reply(107);
       case "call":
         return reply(600, "lib.lua:3: JSON expected");
       default:

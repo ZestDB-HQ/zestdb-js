@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import * as zestdb from "../src/index.ts";
 import { buildFrame, parseReplies } from "../src/protocol.ts";
 import { FakeServer, PASSWORD, USER, reply } from "./fake-server.ts";
@@ -255,6 +255,84 @@ describe("pipeline", () => {
     p[Symbol.dispose]();
     assert.equal(p.length, 0);
     assert.deepEqual(server.commands, []);
+  });
+});
+
+// --- observe -------------------------------------------------------------------------------------
+
+describe("observe", () => {
+  const SET = '{"event":"set","key":"s:1","seq":7,"value":"{\\"n\\": \\"é\\"}"}\n';
+  const DEL = '{"event":"del","key":"s:1","seq":9}\n';
+
+  test("gives the events, split anywhere", async () => {
+    const bytes = Buffer.from(SET + "\n" + DEL + SET);
+    server.eventsWithReply = SET + DEL;
+    const stream = await client.observe(zestdb.Match.PREFIX, "s:");
+    const set = { type: "set", key: "s:1", value: { n: "é" }, seq: 7 };
+    const del = { type: "del", key: "s:1", value: null, seq: 9 };
+    const events: zestdb.Event[] = [];
+    void (async () => {
+      for (const byte of bytes) {
+        server.observers[0]!.write(Buffer.of(byte));
+        await sleep(1);
+      }
+    })();
+    for await (const event of stream) {
+      events.push(event);
+      if (events.length === 2) await client.set("a", "1"); // the client has its own connection
+      if (events.length === 5) break;
+    }
+    assert.deepEqual(events, [set, del, set, del, set]);
+    assert.deepEqual(await stream.next(), { done: true, value: undefined }); // leaving the loop closed it
+    assert.deepEqual(server.commands, ["observe sw s:", 'set a "1"']);
+  });
+
+  test("options", async () => {
+    server.eventsWithReply = SET;
+    const stream = await client.observe("eq", "s:1", { on: "set", raw: true });
+    assert.equal((await stream.next()).value!.value, '{"n": "é"}');
+    stream.close();
+    (await client.observe(zestdb.Match.REGEX, "a+", { on: zestdb.EventType.DELETE })).close();
+    assert.deepEqual(server.commands, ["observe eq s:1 on set", "observe re a+ on del"]);
+  });
+
+  test("errors", async () => {
+    await assert.rejects(client.observe("sw", "a b"), RangeError);
+    await assert.rejects(client.observe("sw", "a", { on: "expire" as zestdb.EventType }), RangeError);
+    assert.deepEqual(server.commands, []);
+    await assert.rejects(client.observe("re", "("), zestdb.InvalidRegexError);
+    server.eventsWithReply = '{"event":"?"}\n';
+    await assert.rejects((await client.observe("sw", "a")).next(), zestdb.ProtocolError);
+    await client.close();
+    await assert.rejects(client.observe("sw", "a"), zestdb.ConnectionError);
+  });
+
+  test("a lost connection rejects, after the events already received", async () => {
+    server.eventsWithReply = SET;
+    const stream = await client.observe("sw", "s:");
+    server.dropConnections();
+    await sleep(100);
+    assert.equal((await stream.next()).value!.seq, 7);
+    await assert.rejects(stream.next(), zestdb.ConnectionError);
+    assert.ok((await stream.next()).done);
+  });
+
+  test("a silent server times out", async () => {
+    const stream = await client.observe("sw", "s:");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const next = stream.next();
+      mock.timers.tick(zestdb.OBSERVE_TIMEOUT * 1000);
+      await assert.rejects(next, zestdb.TimeoutError);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  test("close() ends the iteration in progress", async () => {
+    const stream = await client.observe("sw", "s:");
+    setTimeout(() => stream.close(), 50);
+    for await (const _ of stream) assert.fail();
   });
 });
 

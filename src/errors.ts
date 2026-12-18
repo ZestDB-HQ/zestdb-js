@@ -92,7 +92,7 @@ export class MissingValueError extends RequestError {}
 export class MissingPatternError extends RequestError {}
 /** 105: not enough arguments. */
 export class MissingArgumentsError extends RequestError {}
-/** 106: the `delby` mode is not `re`, `sw`, `ct` or `ew`. */
+/** 106: the `delby` mode is not one of `Match`, or what `observe` should report is not `set` or `del`. */
 export class InvalidModeError extends RequestError {}
 /** 107: invalid mode, or a regex that is invalid, too complex or uses back-references. */
 export class InvalidRegexError extends RequestError {}

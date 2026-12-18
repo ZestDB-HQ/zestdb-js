@@ -5,18 +5,21 @@ import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import * as tls from "node:tls";
 import * as errors from "./errors.ts";
-import { buildFrame, decodeValue, encodeValue, parseReplies, quote, token } from "./protocol.ts";
+import { buildFrame, decodeValue, encodeValue, parseEvent, parseReplies, quote, token } from "./protocol.ts";
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT,
   MAX_REQUEST_SIZE,
   MAX_USERNAME_LENGTH,
+  OBSERVE_TIMEOUT,
+  EventType,
   Match,
   Reply,
   Role,
   parseInfo,
   type ConfigParam,
   type Duration,
+  type Event,
   type Info,
   type ReloadResult,
   type ScriptList,
@@ -32,6 +35,7 @@ export type Out<P, T> = [P] extends [never] ? Promise<T> : P;
 const SCRIPT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const FORBIDDEN_IN_USERNAME = /[."\\\s]/;
 const MATCHES: readonly string[] = Object.values(Match);
+const EVENT_TYPES: readonly string[] = Object.values(EventType);
 /** Codes whose `response` holds the Lua error message. */
 const MESSAGE_CODES: ReadonlySet<number> = new Set([600, 603, 604]);
 
@@ -573,6 +577,135 @@ class Connection {
   }
 }
 
+// --- observer ------------------------------------------------------------------------------------
+
+export interface ObserveOptions {
+  /** Receive only the writes (`"set"`) or only the deletions (`"del"`); null for both. */
+  on?: EventType | null;
+  /** Give the stored text exactly, without JSON decoding. */
+  raw?: boolean;
+}
+
+/**
+ * The changes of some keys, on a connection of its own. Create it with `client.observe()`.
+ *
+ * Iterate it with `for await`: each turn waits for the next change and gives an `Event`. Leaving the
+ * loop closes the connection, as do `close()` and `using`.
+ *
+ * A lost connection rejects with ConnectionError (TimeoutError if the server went silent) and ends
+ * the observer. It never reconnects by itself, as the changes made meanwhile would be missed without
+ * notice: observe again, then read the keys again. The server also closes the connection after a
+ * `restore`, when the user is deleted or changes password, and when the events are read too slowly.
+ */
+export class Observer implements AsyncIterableIterator<Event> {
+  readonly #socket: net.Socket;
+  readonly #events: AsyncGenerator<Event, undefined>;
+  #lines: Buffer[] = []; // received and not read yet, last first
+  #partial: Buffer[] = []; // the start of the next line
+  #wake: (() => void) | null = null;
+  #closed = false;
+
+  /** @internal Use `client.observe()`. */
+  constructor(socket: net.Socket, raw: boolean) {
+    this.#socket = socket;
+    this.#events = this.#iterate(raw);
+    // Paused mode: what is not read stays in the socket, so a slow loop does not fill the memory
+    socket.removeAllListeners("data");
+    socket.on("readable", () => this.#wake?.());
+    socket.on("close", () => this.#wake?.());
+  }
+
+  /** @internal Send the command and wait for the server's agreement. */
+  async _start(command: string, timeout: number | null): Promise<void> {
+    try {
+      this.#socket.write(buildFrame([command]));
+      const reply = parseReplies(await this.#readLine(timeout), 1)?.[0];
+      if (!reply) throw new errors.ProtocolError("incomplete reply to observe");
+      if (reply.code !== 0) throw makeError(reply, command);
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+  }
+
+  /** Wait for the next change. `done` is true once the observer is closed. */
+  next(): Promise<IteratorResult<Event, undefined>> {
+    return this.#events.next();
+  }
+
+  /** Close the observer; `for await` calls it when the loop is left early. */
+  async return(): Promise<IteratorResult<Event, undefined>> {
+    this.close();
+    return { done: true, value: undefined };
+  }
+
+  /** Close the connection and end the iteration in progress. Calling it again does nothing. */
+  close(): void {
+    this.#closed = true;
+    this.#socket.destroy();
+  }
+
+  [Symbol.asyncIterator](): this {
+    return this;
+  }
+
+  [Symbol.dispose](): void {
+    this.close();
+  }
+
+  async *#iterate(raw: boolean): AsyncGenerator<Event, undefined> {
+    try {
+      while (!this.#closed) {
+        const line = await this.#readLine(OBSERVE_TIMEOUT);
+        if (line.length) yield parseEvent(line, raw); // an empty line is a heartbeat
+      }
+    } catch (err) {
+      if (!this.#closed) throw err;
+    } finally {
+      this.close();
+    }
+  }
+
+  async #readLine(timeout: number | null): Promise<Buffer> {
+    while (!this.#lines.length) {
+      const chunk: Buffer | null = this.#socket.read();
+      if (chunk !== null) this.#split(chunk);
+      else if (this.#socket.closed) {
+        throw wrapIoError(this.#socket.errored ?? new Error("the server closed the connection"), "observe failed");
+      } else await this.#wait(timeout);
+    }
+    return this.#lines.pop()!;
+  }
+
+  #split(chunk: Buffer): void {
+    let start = 0;
+    for (let end; (end = chunk.indexOf(0x0a, start)) !== -1; start = end + 1) {
+      const rest = chunk.subarray(start, end);
+      this.#lines.push(this.#partial.length ? Buffer.concat([...this.#partial, rest]) : rest);
+      this.#partial = [];
+    }
+    this.#lines.reverse();
+    if (start < chunk.length) this.#partial.push(chunk.subarray(start));
+  }
+
+  /** Wait until the socket has data or is closed. */
+  #wait(timeout: number | null): Promise<void> {
+    return new Promise((resolve) => {
+      const expire = (): void => {
+        if (this.#wake === wake) this.#socket.destroy(new errors.TimeoutError("observe failed: timed out"));
+      };
+      // After a long blocking task, the timer runs before the data already received: let it in first
+      const timer = timeout === null ? undefined : setTimeout(() => setImmediate(expire), timeout * 1000);
+      const wake = (): void => {
+        clearTimeout(timer);
+        this.#wake = null;
+        resolve();
+      };
+      this.#wake = wake;
+    });
+  }
+}
+
 // --- client --------------------------------------------------------------------------------------
 
 export interface ConnectOptions {
@@ -690,9 +823,34 @@ export class Client extends Commands {
   }
 
   /**
+   * Follow the changes of the keys matching `pattern`, as they happen.
+   *
+   * Opens a connection of its own, with this client's credentials: the client stays usable, and
+   * closing it does not close the observer. Every change made after the promise resolves is received.
+   *
+   * @throws InvalidRegexError The server refused the regex, or does not know this `match`.
+   * @throws UnknownCommandError The server is too old for `observe`.
+   */
+  async observe(match: Match, keys: string, { on = null, raw = false }: ObserveOptions = {}): Promise<Observer> {
+    let command = `observe${pattern(match, keys)}`;
+    if (on !== null) {
+      if (!EVENT_TYPES.includes(on)) {
+        throw new RangeError(`invalid event type ${JSON.stringify(on)}: one of ${EVENT_TYPES.join(", ")}`);
+      }
+      command += ` on ${on}`;
+    }
+    if (this.#closed) throw new errors.ConnectionError("the client is closed");
+    const [conn] = await this.#dial();
+    const observer = new Observer(conn.socket, raw);
+    await observer._start(command, this.#timeout);
+    return observer;
+  }
+
+  /**
    * Send a raw command, written as the server reads it, and return its reply. A non-zero return
    * code does not reject; a lost connection still rejects with ConnectionError. Use it for commands
-   * this client does not cover yet.
+   * this client does not cover yet, but never for `observe`: the connection would turn into a stream
+   * of events. Use `observe()`.
    */
   async executeCommand(command: string): Promise<Reply> {
     return (await this._execute([command]))[0]!;
@@ -741,8 +899,13 @@ export class Client extends Commands {
     });
   }
 
-  /** @internal Open the connection, run the TLS handshake if asked, and authenticate. */
+  /** @internal Open the client's connection. */
   async _open(): Promise<void> {
+    [this.#conn, this.#address] = await this.#dial();
+  }
+
+  /** Open a connection, run the TLS handshake if asked, and authenticate; return it with the address it reached. */
+  async #dial(): Promise<[Connection, [string, number]]> {
     let stage = `cannot connect to ${this.#host}:${this.#port}`;
     let tlsStage = false;
     let socket: net.Socket = net.connect({ host: this.#host, port: this.#port, noDelay: true });
@@ -753,7 +916,7 @@ export class Client extends Commands {
         : setTimeout(() => socket.destroy(new errors.TimeoutError(`${stage}: timed out`)), this.#connectTimeout * 1000);
     try {
       await once(socket, "connect");
-      this.#address = [socket.remoteAddress ?? "", socket.remotePort ?? 0];
+      const address: [string, number] = [socket.remoteAddress ?? "", socket.remotePort ?? 0];
       if (this.#tls) {
         stage = "TLS handshake failed";
         tlsStage = true;
@@ -776,7 +939,7 @@ export class Client extends Commands {
         conn.destroy();
         throw makeError(reply!, null);
       }
-      this.#conn = conn;
+      return [conn, address];
     } catch (err) {
       socket.destroy();
       throw wrapIoError(err, stage, tlsStage);

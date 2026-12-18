@@ -6,6 +6,8 @@ export const DEFAULT_PORT = 7321;
 export const DEFAULT_TIMEOUT = 5.0;
 /** The server's internal key size limit, in UTF-8 bytes; the configured `MaxKeySize` may be lower. */
 export const MAX_KEY_SIZE = 256;
+/** Seconds without anything from the server, which sends a heartbeat every second, before `observe()` gives up. */
+export const OBSERVE_TIMEOUT = 5.0;
 /** Longest user name the server accepts. */
 export const MAX_USERNAME_LENGTH = 64;
 /** Largest request payload after authentication, in bytes. */
@@ -30,8 +32,10 @@ export type Timestamp = number | Date;
 
 type ValueOf<T> = T[keyof T];
 
-/** How a pattern selects keys in `count`, `keys`, `getBy`, `setBy` and `deleteBy`. */
+/** How a pattern selects keys in `count`, `keys`, `getBy`, `setBy`, `deleteBy` and `observe`. */
 export const Match = {
+  /** The key equals the pattern. */
+  EXACT: "eq",
   /** The key starts with the pattern. */
   PREFIX: "sw",
   /** The key ends with the pattern. */
@@ -42,6 +46,15 @@ export const Match = {
   REGEX: "re",
 } as const;
 export type Match = ValueOf<typeof Match>;
+
+/** What happened to a key, in an `Event`. */
+export const EventType = {
+  /** A value was written, by any command: `set`, `setnx`, `cas`, `incr`, `setBy`, a script... */
+  SET: "set",
+  /** The key was deleted, by `delete` or `deleteBy`. A key that expires gives no event. */
+  DELETE: "del",
+} as const;
+export type EventType = ValueOf<typeof EventType>;
 
 /** A user's role: what commands it may run. */
 export const Role = {
@@ -161,6 +174,18 @@ export class Reply {
   get ok(): boolean {
     return this.code === 0;
   }
+}
+
+/** A change of a key, received from `Client.observe()`. */
+export interface Event {
+  /** Whether a value was written or the key deleted. */
+  readonly type: EventType;
+  /** The key. */
+  readonly key: string;
+  /** The new value, decoded like `get()`; null for a deletion. A stored `null` also gives null: check `type`. */
+  readonly value: Value;
+  /** The sequence number of the write. It grows with gaps, and starts over when the server restarts. */
+  readonly seq: number;
 }
 
 /** A database archive created by `save`. */
