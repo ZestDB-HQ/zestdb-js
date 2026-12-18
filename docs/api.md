@@ -390,6 +390,40 @@ True if the key was deleted, false if its value differed or it did not exist.
 
 - `TypeError`: `expected` is not a string.
 
+#### `client.getdel()`
+
+```ts
+client.getdel(key: string, options?: { default?: Value; raw?: boolean }): Promise<Value>
+```
+
+Delete `key` and resolve the value it had: only one client gets it.
+
+**Arguments**
+
+- `key`: The key.
+- `default`: Returned when the key does not exist or has expired; `null` by default. A stored `null` also gives `null`.
+- `raw`: Return the stored text exactly, without JSON decoding.
+
+#### `client.getset()`
+
+```ts
+client.getset(key: string, newValue: Value, options?: { default?: Value; raw?: boolean }): Promise<Value>
+```
+
+Store `newValue` under `key` like `set()`, removing any TTL, and resolve the value it replaced.
+
+**Arguments**
+
+- `key`: The key.
+- `newValue`: The new value, converted like in `set()`.
+- `default`: Returned when the key did not exist; `null` by default. A stored `null` also gives `null`.
+- `raw`: Return the replaced text exactly, without JSON decoding.
+
+**Rejects with**
+
+- `TypeError`: `newValue` cannot be converted to JSON (`undefined`, a function, a `bigint`).
+- `EmptyValueError`: `newValue` is the empty string.
+
 #### `client.expire()`
 
 ```ts
@@ -816,8 +850,8 @@ What happened to a key, in an `Event`.
 
 | Member | Value | Meaning |
 | --- | --- | --- |
-| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `incr`, `setBy`, a script... |
-| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf` or `deleteBy`. A key that expires gives no event. |
+| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `incr`, `setBy`, a script... |
+| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel` or `deleteBy`. A key that expires gives no event. |
 
 ### `Role`
 
@@ -1106,7 +1140,7 @@ These are TypeScript types only; they do not exist at runtime.
 | `Duration` | `number` | A relative duration, in whole seconds. |
 | `Timestamp` | `number \| Date` | An absolute date: milliseconds since the Unix epoch, or a `Date`. |
 | `ConnectOptions` | | The options of [`connect()`](#connect). |
-| `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget). |
+| `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget), `getdel()` and `getset()`. |
 | `SetOptions` | `{ ttl?, expireAt? }` | The options of [`client.set()`](#clientset). |
 | `LimitOptions` | `{ limit? }` | The options of `setBy()` and `deleteBy()`. |
 | `PageOptions` | `{ limit?, after? }` | The options of `keys()` and `getBy()`. |

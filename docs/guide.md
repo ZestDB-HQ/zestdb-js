@@ -125,6 +125,20 @@ await client.cas("balance", "100", "60");  // false: the value is now "80"
 
 `cas` compares the stored text byte for byte, so `expected` must be a string. `incr` and `decr` keep the key's TTL. They take a number or a `bigint` amount and resolve a number, so results beyond `Number.MAX_SAFE_INTEGER` lose precision.
 
+### One-time tokens and simple queues
+
+`getdel` reads and deletes a key at once, so only one client gets the value. `getset` stores a value and returns the one it replaced:
+
+```js
+await client.set("token:8f3a", "user:42", { ttl: 600 });
+await client.getdel("token:8f3a");     // 'user:42', for the first client only
+await client.getdel("token:8f3a");     // null
+
+await client.getset("config", "v2");   // the previous value, null if there was none
+```
+
+A value is gone once `getdel` has returned it: if the client crashes before using it, or the connection drops before the reply arrives, it is lost. Both need a ZestDB server that has the `getdel` command.
+
 ### Locks
 
 `setnx` with a `ttl` and `deleteIf` make a lock shared by several clients:
@@ -316,7 +330,7 @@ try {
 | `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
 | `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
 
-The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get` and `false` for `delete`, `deleteIf`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf` gives `false`.
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf` gives `false`.
 
 `err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
 

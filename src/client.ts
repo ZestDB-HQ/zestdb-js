@@ -332,6 +332,31 @@ export abstract class Commands<P = never> {
     return this._run(() => `delif ${word(key, "key")} ${expectedText(expected)}`, found, [200, 208]);
   }
 
+  /** Delete `key` and return the value it had, decoded like `get()`: only one client gets it. */
+  getdel(key: string, options: GetOptions = {}): Out<P, Value> {
+    const { default: fallback = null, raw = false } = options;
+    return this._run(
+      () => `getdel ${word(key, "key")}`,
+      (r) => (r.code === 200 ? fallback : raw ? r.rawResponse : value(r)),
+      [200],
+    );
+  }
+
+  /**
+   * Store `newValue` under `key` like `set()`, removing any TTL, and return the value it replaced,
+   * decoded like `get()`. `default` is returned when the key did not exist.
+   *
+   * @throws EmptyValueError `newValue` is the empty string.
+   */
+  getset(key: string, newValue: Value, options: GetOptions = {}): Out<P, Value> {
+    const { default: fallback = null, raw = false } = options;
+    return this._run(
+      () => `getset ${word(key, "key")} ${quote(encodeValue(newValue))}`,
+      // The server never stores an empty value: an empty response means there was none
+      (r) => (r.rawResponse === "" ? fallback : raw ? r.rawResponse : value(r)),
+    );
+  }
+
   /** Make `key` expire after `seconds`. Return false if the key does not exist. */
   expire(key: string, duration: Duration): Out<P, boolean> {
     return this._run(() => `expire ${word(key, "key")} ${seconds(duration)}`, found, [200]);

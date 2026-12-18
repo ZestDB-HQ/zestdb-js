@@ -168,6 +168,18 @@ describe("client", () => {
     await assert.rejects(client.deleteIf("lock", 1 as unknown as string), TypeError);
   });
 
+  test("getdel and getset", async () => {
+    assert.equal(await client.getset("k", { a: 1 }), null);
+    assert.deepEqual(await client.getset("k", { a: 2 }, { default: "?" }), { a: 1 });
+    assert.equal(await client.getset("k", 3, { raw: true }), '{"a":2}');
+    assert.equal(await client.getdel("k"), 3);
+    assert.equal(await client.getdel("k"), null);
+    assert.equal(await client.getdel("k", { default: "?" }), "?");
+    assert.equal(await client.getset("k", "v", { default: "?" }), "?");
+    const p = client.pipeline().getset("k", "7").getdel("k", { raw: true }).getdel("k");
+    assert.deepEqual(await p.execute(), ["v", "7", null]);
+  });
+
   test("page and lock options build the right command", async () => {
     const { PREFIX } = zestdb.Match;
     await client.setnx("lock", "me", { ttl: 2 });
