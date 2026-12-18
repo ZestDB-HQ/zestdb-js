@@ -65,8 +65,8 @@ On Node.js 24, `await using client = await zestdb.connect(...)` closes the conne
 
 ## Documentation
 
-- [Guide](docs/guide.md): connecting, values, expiration, pattern commands, following changes, pipelines, administration, errors, and what changes [coming from zestdb-py](docs/guide.md#coming-from-zestdb-py).
-- [API reference](docs/api.md): every function, class, enum, error and constant of the package.
+- [Guide](https://zestdb-hq.github.io/zestdb-js/guide/): connecting, values, expiration, pattern commands, following changes, pipelines, administration, errors, and what changes [coming from zestdb-py](https://zestdb-hq.github.io/zestdb-js/guide/#coming-from-zestdb-py).
+- [API reference](https://zestdb-hq.github.io/zestdb-js/api/): every function, class, enum, error and constant of the package.
 
 ## Development
 
@@ -78,6 +78,15 @@ npm test
 npm run typecheck
 npm run build
 ```
+
+The pages of `docs/` are published on <https://zestdb-hq.github.io/zestdb-js/> from `main`. To preview them on <http://localhost:8000>:
+
+```bash
+pip install -r requirements-docs.txt
+zensical serve
+```
+
+A list needs an empty line before it, or the site shows it as plain text.
 
 ## Releasing
 
