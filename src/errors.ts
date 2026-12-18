@@ -122,9 +122,9 @@ export class JsonOnlyError extends DataError {}
 export class NotAnIntegerError extends DataError {}
 /** 206: `incr` / `decr` would leave the 64-bit integer range; the value is left unchanged. */
 export class IntegerOverflowError extends DataError {}
-/** 207: `setnx` on an existing key. `setnx()` resolves false instead; seen via `executeCommand()`. */
+/** 207: `setnx` or `check` on an existing key. `setnx()` and `check()` resolve false instead; seen via `executeCommand()`. */
 export class KeyExistsError extends DataError {}
-/** 208: `cas` or `delif` found another value. `cas()` and `deleteIf()` resolve false instead; seen via `executeCommand()`. */
+/** 208: `cas`, `delif` or `check` found another value. `cas()`, `deleteIf()` and `check()` resolve false instead; seen via `executeCommand()`. */
 export class ValueMismatchError extends DataError {}
 /** 209: `restore`: no such archive in `ArchiveStoragePath`. */
 export class ArchiveNotFoundError extends DataError {}

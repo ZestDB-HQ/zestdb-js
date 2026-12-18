@@ -197,6 +197,23 @@ client.exists(key: string): Promise<boolean>
 
 Resolve true if `key` exists and has not expired.
 
+#### `client.check()`
+
+```ts
+client.check(key: string, expected: string | null): Promise<boolean>
+```
+
+Resolve true if the value of `key` equals `expected`. Changes nothing.
+
+**Arguments**
+
+- `key`: The key.
+- `expected`: The stored text, compared byte for byte, or `null` to check that the key does not exist.
+
+**Rejects with**
+
+- `TypeError`: `expected` is neither a string nor `null`.
+
 #### `client.ttl()`
 
 ```ts
@@ -1076,8 +1093,8 @@ Error
 | 204 | `JsonOnlyError` | `DataError` | `jsonOnly` is enabled and the value is not valid JSON. |
 | 205 | `NotAnIntegerError` | `DataError` | `incr` / `decr` on a value that is not a 64-bit integer; it is left unchanged. |
 | 206 | `IntegerOverflowError` | `DataError` | `incr` / `decr` would leave the 64-bit integer range; the value is left unchanged. |
-| 207 | `KeyExistsError` | `DataError` | `setnx` on an existing key. `setnx()` resolves false instead; seen via `executeCommand()`. |
-| 208 | `ValueMismatchError` | `DataError` | `cas` or `delif` found another value. `cas()` and `deleteIf()` resolve false instead; seen via `executeCommand()`. |
+| 207 | `KeyExistsError` | `DataError` | `setnx` or `check` on an existing key. `setnx()` and `check()` resolve false instead; seen via `executeCommand()`. |
+| 208 | `ValueMismatchError` | `DataError` | `cas`, `delif` or `check` found another value. `cas()`, `deleteIf()` and `check()` resolve false instead; seen via `executeCommand()`. |
 | 209 | `ArchiveNotFoundError` | `DataError` | `restore`: no such archive in `ArchiveStoragePath`. |
 | 210 | `InvalidArchiveError` | `DataError` | `restore`: the archive is unreadable or unsafe; the database is left unchanged. |
 | 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures. |

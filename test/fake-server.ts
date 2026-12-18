@@ -132,6 +132,10 @@ export class FakeServer {
         return store.has(key) ? reply(0, store.get(key), 1) : reply(200);
       case "del":
         return store.delete(key) ? reply(0, "", 1) : reply(200);
+      case "check":
+        if (rest === `${key} absent`) return reply(store.has(key) ? 207 : 0);
+        if (!store.has(key)) return reply(200);
+        return reply(store.get(key) === values[0] ? 0 : 208);
       case "getdel": {
         const old = store.get(key);
         return store.delete(key) ? reply(0, old, 1) : reply(200);

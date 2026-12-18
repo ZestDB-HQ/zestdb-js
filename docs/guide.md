@@ -125,6 +125,17 @@ await client.cas("balance", "100", "60");  // false: the value is now "80"
 
 `cas` compares the stored text byte for byte, so `expected` must be a string. `incr` and `decr` keep the key's TTL. They take a number or a `bigint` amount and resolve a number, so results beyond `Number.MAX_SAFE_INTEGER` lose precision.
 
+### Checking a value
+
+`check` compares a value without returning it:
+
+```js
+await client.check("balance", "80");   // true if the stored text is exactly "80"
+await client.check("balance", null);   // true if the key does not exist
+```
+
+It only tells what was true when it ran: another client can change the key right after. To write only if a value has not changed, use `cas`, which compares and writes at once. `check` needs a ZestDB server that has the `check` command.
+
 ### One-time tokens and simple queues
 
 `getdel` reads and deletes a key at once, so only one client gets the value. `getset` stores a value and returns the one it replaced:
@@ -330,7 +341,7 @@ try {
 | `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
 | `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
 
-The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf` gives `false`.
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`.
 
 `err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
 

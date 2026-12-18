@@ -224,6 +224,18 @@ export abstract class Commands<P = never> {
   }
 
   /**
+   * Return true if the stored text of `key` equals `expected`, byte for byte. With `null`, return true
+   * if the key does not exist. Changes nothing.
+   */
+  check(key: string, expected: string | null): Out<P, boolean> {
+    return this._run(
+      () => `check ${word(key, "key")} ${expected === null ? "absent" : expectedText(expected)}`,
+      found,
+      [200, 207, 208],
+    );
+  }
+
+  /**
    * Return the seconds left before `key` expires, rounded up.
    *
    * Returns TTL_PERSISTENT (-1) for a key without a TTL and TTL_MISSING (-2) for a missing key.

@@ -168,6 +168,18 @@ describe("client", () => {
     await assert.rejects(client.deleteIf("lock", 1 as unknown as string), TypeError);
   });
 
+  test("check", async () => {
+    assert.equal(await client.check("k", null), true);
+    assert.equal(await client.check("k", "v"), false);
+    await client.set("k", "absent");
+    assert.equal(await client.check("k", "absent"), true);
+    assert.equal(await client.check("k", "v"), false);
+    assert.equal(await client.check("k", null), false);
+    assert.equal(server.commands[0], "check k absent");
+    assert.deepEqual(await client.pipeline().check("k", "absent").check("k", null).execute(), [true, false]);
+    await assert.rejects(client.check("k", undefined as unknown as string), TypeError);
+  });
+
   test("getdel and getset", async () => {
     assert.equal(await client.getset("k", { a: 1 }), null);
     assert.deepEqual(await client.getset("k", { a: 2 }, { default: "?" }), { a: 1 });
