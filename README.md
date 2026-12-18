@@ -84,4 +84,4 @@ Publishing uses npm [Trusted Publishing](https://docs.npmjs.com/trusted-publishe
 
 ## License
 
-See the repository's `LICENSE` file.
+[MIT](https://github.com/ZestDB-HQ/zestdb-js/blob/main/LICENSE)

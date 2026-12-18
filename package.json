@@ -9,6 +9,7 @@
     "client"
   ],
   "author": "Adam Benahmed",
+  "license": "MIT",
   "homepage": "https://github.com/ZestDB-HQ/zestdb-js",
   "repository": {
     "type": "git",
