@@ -51,7 +51,7 @@ export type Match = ValueOf<typeof Match>;
 export const EventType = {
   /** A value was written, by any command: `set`, `setnx`, `cas`, `incr`, `setBy`, a script... */
   SET: "set",
-  /** The key was deleted, by `delete` or `deleteBy`. A key that expires gives no event. */
+  /** The key was deleted, by `delete`, `deleteIf` or `deleteBy`. A key that expires gives no event. */
   DELETE: "del",
 } as const;
 export type EventType = ValueOf<typeof EventType>;

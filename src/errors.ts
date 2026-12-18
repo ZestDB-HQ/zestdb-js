@@ -96,7 +96,7 @@ export class MissingArgumentsError extends RequestError {}
 export class InvalidModeError extends RequestError {}
 /** 107: invalid mode, or a regex that is invalid, too complex or uses back-references. */
 export class InvalidRegexError extends RequestError {}
-/** 108: `lim` is not followed by a whole number. */
+/** 108: `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. */
 export class InvalidLimitError extends RequestError {}
 /** 109: the TTL is not a positive integer. */
 export class InvalidTtlError extends RequestError {}

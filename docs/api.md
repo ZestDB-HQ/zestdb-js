@@ -817,7 +817,7 @@ What happened to a key, in an `Event`.
 | Member | Value | Meaning |
 | --- | --- | --- |
 | `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `incr`, `setBy`, a script... |
-| `DELETE` | `"del"` | The key was deleted, by `delete` or `deleteBy`. A key that expires gives no event. |
+| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf` or `deleteBy`. A key that expires gives no event. |
 
 ### `Role`
 
@@ -1029,7 +1029,7 @@ Error
 | 105 | `MissingArgumentsError` | `RequestError` | Not enough arguments. |
 | 106 | `InvalidModeError` | `RequestError` | The `delby` mode is not one of `Match`, or what `observe` should report is not `set` or `del`. |
 | 107 | `InvalidRegexError` | `RequestError` | Invalid mode, or a regex that is invalid, too complex or uses back-references. |
-| 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number. |
+| 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. |
 | 109 | `InvalidTtlError` | `RequestError` | The TTL is not a positive integer. |
 | 110 | `MalformedBatchError` | `RequestError` | A command length in the request frame does not match its content. |
 | 111 | `PayloadTooLargeError` | `RequestError` | The request exceeds 64 MiB (1 MiB before authentication). |
