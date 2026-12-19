@@ -910,8 +910,8 @@ What happened to a key, in an `Event`.
 
 | Member | Value | Meaning |
 | --- | --- | --- |
-| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `incr`, `setBy`, a script... |
-| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel` or `deleteBy`. A key that expires gives no event. |
+| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `incr`, `setBy`, a transaction, a script... |
+| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. A key that expires gives no event. |
 
 ### `Role`
 
@@ -988,7 +988,7 @@ A change of a key, received from `client.observe()`.
 - `type`: Whether a value was written or the key deleted.
 - `key`: The key.
 - `value`: The new value, decoded like `get()`; `null` for a deletion. A stored `null` also gives `null`: check `type`.
-- `seq`: The sequence number of the write. It grows with gaps, and starts over when the server restarts.
+- `seq`: The sequence number of the write. It grows with gaps, the writes of one transaction share it, and it starts over when the server restarts.
 
 ### `Info`
 

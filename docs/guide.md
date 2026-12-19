@@ -292,6 +292,8 @@ await p.execute();        // [null, 2, 2, false]
 A transaction applies several writes together, or none of them. Read the values, compute the new ones, then `check` that nobody changed them meanwhile:
 
 ```js
+import { TransactionConflictError } from "zestdb-js";
+
 async function transfer(client, source, target, amount) {
   while (true) {
     const a = await client.get(source, { raw: true });
@@ -312,6 +314,7 @@ async function transfer(client, source, target, amount) {
 - `check` compares the stored text: read it with `{ raw: true }`. `check(key, null)`, which is also what `get` gives for a missing key, requires that the key does not exist.
 - `execute()` resolves one result per command, converted as the client would. If it rejects with a server error, nothing was applied, except with `WalWriteFailedError`; the error's `command` is the one that stopped the transaction.
 - Nothing is locked between your reads and `execute()`, so a client that crashes blocks nobody. If many clients change the same key, they retry often: for a counter, use `incr`.
+- A transaction counts for as many commands as it holds in the user's rate limit: one with more commands than the user's `burst` is always refused.
 
 It needs a ZestDB server that has the `multi` command.
 

@@ -18,5 +18,5 @@ await client.close();
 
 | Page | Content |
 | --- | --- |
-| [Guide](guide.md) | Connecting, values, expiration, pattern commands, following changes, pipelines, administration, errors |
+| [Guide](guide.md) | Connecting, values, expiration, pattern commands, following changes, pipelines, transactions, administration, errors |
 | [API reference](api.md) | Every function, class, enum, error and constant of the package |

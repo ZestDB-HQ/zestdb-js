@@ -49,9 +49,9 @@ export type Match = ValueOf<typeof Match>;
 
 /** What happened to a key, in an `Event`. */
 export const EventType = {
-  /** A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `incr`, `setBy`, a script... */
+  /** A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `incr`, `setBy`, a transaction, a script... */
   SET: "set",
-  /** The key was deleted, by `delete`, `deleteIf`, `getdel` or `deleteBy`. A key that expires gives no event. */
+  /** The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. A key that expires gives no event. */
   DELETE: "del",
 } as const;
 export type EventType = ValueOf<typeof EventType>;
@@ -185,7 +185,7 @@ export interface Event {
   readonly key: string;
   /** The new value, decoded like `get()`; null for a deletion. A stored `null` also gives null: check `type`. */
   readonly value: Value;
-  /** The sequence number of the write. It grows with gaps, and starts over when the server restarts. */
+  /** The sequence number of the write. It grows with gaps, the writes of one transaction share it, and it starts over when the server restarts. */
   readonly seq: number;
 }
 
