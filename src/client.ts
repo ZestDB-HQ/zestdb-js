@@ -24,6 +24,7 @@ import {
   type Info,
   type ReloadResult,
   type ScriptList,
+  type SlowCommand,
   type Timestamp,
   type User,
   type Value,
@@ -543,6 +544,18 @@ export class AdminCommands<P = never> {
    */
   clientsKill(id: number): Out<P, boolean> {
     return this.#run(() => `clients kill ${positiveInt(id, "id")}`, found, [313]);
+  }
+
+  // Slow commands
+
+  /** Return the latest commands slower than the server's `SlowLogThreshold`, the newest first. */
+  slowlog(): Out<P, SlowCommand[]> {
+    return this.#run(() => "slowlog", (r) => list(r).map((c): SlowCommand => ({ ...c, time: new Date(c.time) })));
+  }
+
+  /** Forget the slow commands. Return how many there were. */
+  slowlogClear(): Out<P, number> {
+    return this.#run(() => "slowlog clear", rows);
   }
 
   // Scripts

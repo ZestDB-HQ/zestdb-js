@@ -180,6 +180,15 @@ describe("client", () => {
     await assert.rejects(client.admin.userPrefix("c", ""), RangeError);
   });
 
+  test("admin.slowlog", async () => {
+    const [first, second] = await client.admin.slowlog();
+    const time = new Date(Date.UTC(2026, 11, 21, 9, 20, 11, 904));
+    assert.deepEqual(first, { time, user: "bob", ip: "10.0.0.9", command: "keys", code: 0, ms: 412.7 });
+    assert.equal(second!.ip, null);
+    assert.equal(second!.code, zestdb.ReturnCode.ARCHIVE_FAILED);
+    assert.equal(await client.admin.slowlogClear(), 2);
+  });
+
   test("admin.clients", async () => {
     const [bob, unknown] = await client.admin.clients();
     assert.deepEqual(bob, { age: 7, id: 3, ip: "10.0.0.8", kind: zestdb.ClientKind.CLIENT, port: 4242, user: "bob" });

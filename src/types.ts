@@ -268,6 +268,22 @@ export interface ClientInfo {
   readonly age: number;
 }
 
+/** A slow command, as listed by `client.admin.slowlog()`. */
+export interface SlowCommand {
+  /** When it ended. */
+  readonly time: Date;
+  /** Who sent it; `ZestLocalAdmin` for the server's console. */
+  readonly user: string | null;
+  /** The client's address, or null for the server's console. */
+  readonly ip: string | null;
+  /** The command, up to 500 characters, with its passwords masked. */
+  readonly command: string;
+  /** Its return code. */
+  readonly code: number;
+  /** How long it ran, in milliseconds. */
+  readonly ms: number;
+}
+
 /** The loaded Lua scripts, as listed by `client.admin.scripts()`; each list is sorted by name. */
 export interface ScriptList {
   /** Script names. */

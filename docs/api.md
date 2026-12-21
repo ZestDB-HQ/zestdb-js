@@ -705,6 +705,22 @@ Close a connection at once, whatever it is doing. The client may connect again.
 
 True if it was closed, false if no open connection has this id.
 
+#### `client.admin.slowlog()`
+
+```ts
+client.admin.slowlog(): Promise<SlowCommand[]>
+```
+
+Resolve the latest commands slower than the server's `SlowLogThreshold`, the newest first.
+
+#### `client.admin.slowlogClear()`
+
+```ts
+client.admin.slowlogClear(): Promise<number>
+```
+
+Forget the slow commands. Resolve how many there were.
+
 #### `client.admin.scriptLoad()`
 
 ```ts
@@ -1166,6 +1182,19 @@ An open connection to the server, as listed by `client.admin.clients()`.
 - `port`: The client's port.
 - `kind`: What the connection is used for.
 - `age`: Seconds since it was opened.
+
+### `SlowCommand`
+
+Properties: `time, user, ip, command, code, ms`
+
+A slow command, as listed by `client.admin.slowlog()`.
+
+- `time`: When it ended, as a `Date`.
+- `user`: Who sent it; `ZestLocalAdmin` for the server's console.
+- `ip`: The client's address, or `null` for the server's console.
+- `command`: The command, up to 500 characters, with its passwords masked.
+- `code`: Its return code.
+- `ms`: How long it ran, in milliseconds.
 
 ### `ScriptList`
 

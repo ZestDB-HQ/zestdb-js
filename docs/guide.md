@@ -362,6 +362,10 @@ for (const c of await admin.clients()) {  // { id: 42, user: 'bob', ip: '10.0.0.
   }
 }
 
+for (const c of await admin.slowlog()) { // the latest slow commands, the newest first
+  console.log(`${c.ms} ms  ${c.user}  ${c.command}`);
+}
+
 await admin.scriptLoad("bank", await readFile("bank.lua", "utf8"));
 await admin.scripts();                   // { scripts: ['bank'], functions: [...], triggers: [...] }
 
@@ -375,6 +379,8 @@ await admin.listSaves();                 // archive names, oldest first
 `userAdd` and `userPasswd` send the password inside the command, so they warn when the connection has no TLS. `restore()` replaces the whole database with an archive: everything written since that archive is lost.
 
 `clients()` lists the open connections, and `clientsKill()` closes one at once. The client may connect again: to keep someone out, change the password or delete the user, which also closes their connections. Both need a ZestDB server that has the `clients` command.
+
+`slowlog()` lists the commands that took at least the server's `SlowLogThreshold` (100 ms by default), and `slowlogClear()` empties the list. They need a server that has the `slowlog` command.
 
 ## Errors
 

@@ -154,6 +154,14 @@ export class FakeServer {
       case "user":
         if (rest !== "ls") return reply(0, "", 1);
         return reply(0, '[{"role":"admin","user":"a"},{"keyPrefix":"p:","role":"read","user":"b"}]', 2);
+      case "slowlog":
+        if (rest === "clear") return reply(0, "", 2);
+        return reply(
+          0,
+          '[{"time":"2026-12-21T09:20:11.904Z","user":"bob","ip":"10.0.0.9","command":"keys","code":0,"ms":412.7},' +
+            '{"time":"2026-12-21T09:20:10.000Z","user":"ZestLocalAdmin","ip":null,"command":"save","code":504,"ms":120}]',
+          2,
+        );
       case "clients":
         if (rest !== "") return rest === "kill 3" ? reply(0, "", 1) : reply(313);
         return reply(
