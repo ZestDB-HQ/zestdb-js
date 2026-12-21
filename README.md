@@ -57,7 +57,7 @@ for await (const event of await client.observe(Match.PREFIX, "user:")) {
 }
 ```
 
-Admin commands (users, scripts, configuration, archives) live under `client.admin`. Every non-zero return code rejects with a typed error extending `ZestError`, such as `AuthenticationError` or `KeyExistsError`.
+Admin commands (users, connections, slow commands, scripts, configuration, archives) live under `client.admin`. Every non-zero return code rejects with a typed error extending `ZestError`, such as `AuthenticationError` or `KeyExistsError`.
 
 Use `tls: true` outside a trusted network, with `cert: "ca.pem"` to check the server certificate. Without TLS, or without `cert`, the client emits an `InsecureConnectionWarning` process warning.
 

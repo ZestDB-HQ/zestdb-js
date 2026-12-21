@@ -256,7 +256,7 @@ for await (const event of await client.observe(Match.PREFIX, "sensor:")) {
 }
 ```
 
-`{ on: "set" }` or `{ on: "del" }` receives only one kind of event. The `read` role is enough. `expire`, `persist` and a key that expires give no event.
+`{ on: "set" }` or `{ on: "del" }` receives only one kind of event. The `read` role is enough, and a user limited to a key prefix only receives the changes of its own keys. `expire`, `persist` and a key that expires give no event.
 
 Each observer has its own connection, so `client` stays usable inside the loop; it counts in the server's `MaxConnections`. Leaving the loop closes it. To end the loop from elsewhere, keep the observer and call `close()` on it.
 
@@ -283,7 +283,7 @@ while (true) {
 }
 ```
 
-The server closes the connection when it stops, after a `restore`, when the user is deleted or changes password, and when more than 16 MiB of events wait to be read: keep the loop fast.
+The server closes the connection when it stops, after a `restore`, when the user is deleted or its password or key prefix changes, on a `clientsKill()`, and when more than 16 MiB of events wait to be read: keep the loop fast.
 
 ## Lua functions
 
@@ -411,7 +411,7 @@ try {
 | `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
 | `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
 
-The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `jget`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `jset`, `jdel`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`.
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `jget`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `jset`, `jdel`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`, and so does `clientsKill` for a connection that is not open.
 
 `err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
 
