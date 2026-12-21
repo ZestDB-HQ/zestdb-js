@@ -59,7 +59,7 @@ Open a connection, run the TLS handshake if asked, authenticate, and resolve the
 - `ConnectionError`: The host cannot be resolved or reached, or the connection closed.
 - `TimeoutError`: The server did not answer in time.
 - `TLSError`: The TLS handshake failed or the certificate was refused.
-- `AuthenticationError`: Wrong credentials, or the user is locked out for 60 s.
+- `AuthenticationError`: Wrong credentials, or the user is locked out from this address for 60 s.
 - `RangeError`: Invalid username or port.
 
 ## Client
@@ -1210,7 +1210,7 @@ Error
 | 211 | `TransactionConflictError` | `DataError` | A `check` of a transaction failed, and nothing was applied. Read the values again and retry. |
 | 212 | `NotJsonError` | `DataError` | `jget`, `jset` or `jdel` on a value that is not JSON. |
 | 213 | `PathNotFoundError` | `DataError` | The pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. |
-| 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures. |
+| 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures from this address. |
 | 301 | `PermissionDeniedError` | `AccessError` | The user's role does not allow this command. |
 | 302 | `SessionRevokedError` | `AccessError` | The user was deleted or its password changed; the connection is closed. |
 | 303 | `ReadOnlyError` | `AccessError` | `readOnly` is enabled and the command writes. |

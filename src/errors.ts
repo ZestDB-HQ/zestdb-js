@@ -143,7 +143,7 @@ export class TransactionConflictError extends DataError {
 export class NotJsonError extends DataError {}
 /** 213: the pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. */
 export class PathNotFoundError extends DataError {}
-/** 300: wrong user or password, or the user is locked out for 60 s after 5 failures. */
+/** 300: wrong user or password, or the user is locked out for 60 s after 5 failures from this address. */
 export class AuthenticationError extends AccessError {}
 /** 301: the user's role does not allow this command. */
 export class PermissionDeniedError extends AccessError {}

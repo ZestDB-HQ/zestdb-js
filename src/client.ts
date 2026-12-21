@@ -1287,7 +1287,7 @@ export class Transaction {
  * @throws ConnectionError The host cannot be resolved or reached, or the connection closed.
  * @throws TimeoutError The server did not answer in time.
  * @throws TLSError The TLS handshake failed or the certificate was refused.
- * @throws AuthenticationError Wrong credentials, or the user is locked out for 60 s.
+ * @throws AuthenticationError Wrong credentials, or the user is locked out from this address for 60 s.
  * @throws RangeError Invalid username or port.
  */
 export async function connect(host = "localhost", options: ConnectOptions): Promise<Client> {
