@@ -89,6 +89,10 @@ function limit(limit: number | null | undefined): string {
   return limit == null ? "" : ` lim ${positiveInt(limit, "limit")}`;
 }
 
+function prefixWord(prefix: string | null | undefined): string {
+  return prefix == null ? "" : ` ${word(prefix, "keyPrefix")}`;
+}
+
 function page(options: PageOptions): string {
   return limit(options.limit) + (options.after == null ? "" : ` after ${word(options.after, "after")}`);
 }
@@ -184,6 +188,11 @@ export interface SetOptions {
 export interface LimitOptions {
   /** Act on at most `limit` keys. */
   limit?: number | null;
+}
+
+export interface UserOptions {
+  /** Limit the user to the keys that start with it, such as `app1:`; null for every key. */
+  keyPrefix?: string | null;
 }
 
 export interface PageOptions extends LimitOptions {
@@ -481,9 +490,9 @@ export class AdminCommands<P = never> {
   // Users
 
   /** Create a user. The password travels in the command: without TLS, this warns. */
-  userAdd(name: string, password: string, role: Role | string = Role.WRITE): Out<P, null> {
+  userAdd(name: string, password: string, role: Role | string = Role.WRITE, options: UserOptions = {}): Out<P, null> {
     return this.#run(() => {
-      const command = `user add ${username(name)} ${quote(password)} ${word(String(role), "role")}`;
+      const command = `user add ${username(name)} ${quote(password)} ${word(String(role), "role")}${prefixWord(options.keyPrefix)}`;
       this.#warnPassword();
       return command;
     }, none);
@@ -503,6 +512,14 @@ export class AdminCommands<P = never> {
     return this.#run(() => `user role ${username(name)} ${word(String(role), "role")}`, none);
   }
 
+  /**
+   * Limit a `read` or `write` user to the keys that start with `keyPrefix`, such as `app1:`, or lift the
+   * limit with null. Closes its open connections.
+   */
+  userPrefix(name: string, keyPrefix: string | null): Out<P, null> {
+    return this.#run(() => `user prefix ${username(name)}${prefixWord(keyPrefix)}`, none);
+  }
+
   /** Delete a user and close its open connections. */
   userDel(name: string): Out<P, null> {
     return this.#run(() => `user del ${username(name)}`, none);
@@ -510,7 +527,7 @@ export class AdminCommands<P = never> {
 
   /** Return the users and their roles, sorted by name. */
   users(): Out<P, User[]> {
-    return this.#run(() => "user ls", (r) => list(r).map((u): User => ({ name: u.user, role: u.role })));
+    return this.#run(() => "user ls", (r) => list(r).map((u): User => ({ name: u.user, role: u.role, keyPrefix: u.keyPrefix ?? null })));
   }
 
   // Connections

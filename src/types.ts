@@ -248,6 +248,8 @@ export interface Info {
 export interface User {
   readonly name: string;
   readonly role: Role;
+  /** The user only reaches the keys that start with it; null for every key. */
+  readonly keyPrefix: string | null;
 }
 
 /** An open connection to the server, as listed by `client.admin.clients()`. */

@@ -353,7 +353,8 @@ const admin = client.admin;
 
 await admin.userAdd("carol", "n3w-pass", Role.READ);
 await admin.userRole("carol", Role.WRITE);
-await admin.users();                     // [{ name: 'bob', role: 'admin' }, ...]
+await admin.userPrefix("carol", "shop:");  // only the keys that start with shop:, null for every key
+await admin.users();                     // [{ name: 'bob', role: 'admin', keyPrefix: null }, ...]
 
 for (const c of await admin.clients()) {  // { id: 42, user: 'bob', ip: '10.0.0.8', port: 40022, kind: 'client', age: 12 }
   if (c.user === "bob" && c.age > 86400) {

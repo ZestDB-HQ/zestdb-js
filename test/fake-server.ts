@@ -151,6 +151,9 @@ export class FakeServer {
         return store.has(key) ? reply(0, store.get(key), 1) : reply(200);
       case "del":
         return store.delete(key) ? reply(0, "", 1) : reply(200);
+      case "user":
+        if (rest !== "ls") return reply(0, "", 1);
+        return reply(0, '[{"role":"admin","user":"a"},{"keyPrefix":"p:","role":"read","user":"b"}]', 2);
       case "clients":
         if (rest !== "") return rest === "kill 3" ? reply(0, "", 1) : reply(313);
         return reply(

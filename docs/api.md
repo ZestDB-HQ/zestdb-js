@@ -597,7 +597,7 @@ They need the admin role: a user without it gets PermissionDeniedError on the fi
 #### `client.admin.userAdd()`
 
 ```ts
-client.admin.userAdd(name: string, password: string, role?: Role | string): Promise<null>
+client.admin.userAdd(name: string, password: string, role?: Role | string, options?: { keyPrefix?: string | null }): Promise<null>
 ```
 
 Create a user.
@@ -607,11 +607,12 @@ Create a user.
 - `name`: 1 to 64 characters, without `.`, whitespace, quote or backslash.
 - `password`: The password. It travels in the command: without TLS, this warns.
 - `role`: The user's role; `Role.WRITE` by default.
+- `keyPrefix`: Limit the user to the keys that start with it, such as `app1:`; `null` for every key.
 
 **Rejects with**
 
 - `UserExistsError`: A user of that name already exists.
-- `InvalidRoleError`: The role is unknown.
+- `InvalidRoleError`: The role is unknown, or cannot have a `keyPrefix` (`admin`, `replica`).
 
 #### `client.admin.userPasswd()`
 
@@ -638,8 +639,26 @@ Change a user's role; its open connections get it from their next command.
 **Rejects with**
 
 - `UserNotFoundError`: No user of that name.
-- `InvalidRoleError`: The role is unknown.
+- `InvalidRoleError`: The role is unknown, or the user has a key prefix and it is `admin` or `replica`.
 - `LastAdminError`: The change would leave no admin.
+
+#### `client.admin.userPrefix()`
+
+```ts
+client.admin.userPrefix(name: string, keyPrefix: string | null): Promise<null>
+```
+
+Limit a `read` or `write` user to some keys, and close its open connections.
+
+**Arguments**
+
+- `name`: The user.
+- `keyPrefix`: The user only reaches the keys that start with it, such as `app1:`; `null` for every key.
+
+**Rejects with**
+
+- `UserNotFoundError`: No user of that name.
+- `InvalidRoleError`: The user is an `admin` or a `replica`.
 
 #### `client.admin.userDel()`
 
@@ -1127,12 +1146,13 @@ The replication state of a server.
 
 ### `User`
 
-Properties: `name, role`
+Properties: `name, role, keyPrefix`
 
 A server user, as listed by `client.admin.users()`.
 
 - `name`: The user name.
 - `role`: The user's role.
+- `keyPrefix`: The user only reaches the keys that start with it; `null` for every key.
 
 ### `ClientInfo`
 
@@ -1323,4 +1343,5 @@ These are TypeScript types only; they do not exist at runtime.
 | `LimitOptions` | `{ limit? }` | The options of `setBy()` and `deleteBy()`. |
 | `PageOptions` | `{ limit?, after? }` | The options of `keys()` and `getBy()`. |
 | `ObserveOptions` | `{ on?, raw? }` | The options of [`client.observe()`](#clientobserve). |
+| `UserOptions` | `{ keyPrefix? }` | The options of [`client.admin.userAdd()`](#clientadminuseradd). |
 | `PipelineOptions` | `{ raiseOnError? }` | The options of [`client.pipeline()`](#clientpipeline). |

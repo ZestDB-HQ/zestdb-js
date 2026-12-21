@@ -168,6 +168,18 @@ describe("client", () => {
     await assert.rejects(client.deleteIf("lock", 1 as unknown as string), TypeError);
   });
 
+  test("admin key prefix", async () => {
+    assert.deepEqual(await client.admin.users(), [
+      { name: "a", role: "admin", keyPrefix: null },
+      { name: "b", role: "read", keyPrefix: "p:" },
+    ]);
+    await client.admin.userAdd("c", "pw", zestdb.Role.WRITE, { keyPrefix: "p:" });
+    await client.admin.userPrefix("c", "q:");
+    await client.admin.userPrefix("c", null);
+    assert.deepEqual(server.commands.slice(-3), ['user add c "pw" write p:', "user prefix c q:", "user prefix c"]);
+    await assert.rejects(client.admin.userPrefix("c", ""), RangeError);
+  });
+
   test("admin.clients", async () => {
     const [bob, unknown] = await client.admin.clients();
     assert.deepEqual(bob, { age: 7, id: 3, ip: "10.0.0.8", kind: zestdb.ClientKind.CLIENT, port: 4242, user: "bob" });
