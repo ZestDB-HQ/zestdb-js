@@ -662,6 +662,30 @@ client.admin.users(): Promise<User[]>
 
 Resolve the users and their roles, sorted by name.
 
+#### `client.admin.clients()`
+
+```ts
+client.admin.clients(): Promise<ClientInfo[]>
+```
+
+Resolve the open connections to the server, the oldest first.
+
+#### `client.admin.clientsKill()`
+
+```ts
+client.admin.clientsKill(id: number): Promise<boolean>
+```
+
+Close a connection at once, whatever it is doing. The client may connect again.
+
+**Arguments**
+
+- `id`: The `id` of a [`ClientInfo`](#clientinfo).
+
+**Resolves**
+
+True if it was closed, false if no open connection has this id.
+
 #### `client.admin.scriptLoad()`
 
 ```ts
@@ -990,6 +1014,16 @@ A user's role: what commands it may run.
 | `ADMIN` | `"admin"` | Every command, including those of `client.admin`. |
 | `REPLICA` | `"replica"` | Only the replication handshake, for a replica server. |
 
+### `ClientKind`
+
+What a connection is used for, in `ClientInfo.kind`.
+
+| Member | Value | Meaning |
+| --- | --- | --- |
+| `CLIENT` | `"client"` | An ordinary connection. |
+| `OBSERVER` | `"observer"` | The link of an `observe`. |
+| `REPLICA` | `"replica"` | The link of a replica server. |
+
 ### `ReplicationRole`
 
 The replication role of a server, in `Info.replication`.
@@ -1099,6 +1133,19 @@ A server user, as listed by `client.admin.users()`.
 
 - `name`: The user name.
 - `role`: The user's role.
+
+### `ClientInfo`
+
+Properties: `id, user, ip, port, kind, age`
+
+An open connection to the server, as listed by `client.admin.clients()`.
+
+- `id`: Its number, for `client.admin.clientsKill()`; never reused while the server runs.
+- `user`: The authenticated user, or `null` before the login.
+- `ip`: The client's address.
+- `port`: The client's port.
+- `kind`: What the connection is used for.
+- `age`: Seconds since it was opened.
 
 ### `ScriptList`
 
@@ -1223,6 +1270,7 @@ Error
 | 310 | `ReplicaNotAllowedError` | `AccessError` | `replicate`: the replica's address is not in `allowedReplicas`. |
 | 311 | `NotPrimaryError` | `AccessError` | `replicate`: this instance is itself a replica. |
 | 312 | `ReplicaReadOnlyError` | `AccessError` | A write, `call` or `restore` sent to a replica. |
+| 313 | `ClientNotFoundError` | `AccessError` | `clients kill`: no open connection has this id. `clientsKill()` resolves false instead. |
 | 400 | `UnknownConfigParamError` | `ConfigError` | Unknown `scfg` parameter. |
 | 401 | `InvalidConfigValueError` | `ConfigError` | The `scfg` value is invalid or out of range. |
 | 402 | `ConfigNotReloadableError` | `ConfigError` | The setting cannot change at runtime: edit `config.yaml` and restart. |

@@ -69,6 +69,17 @@ export const Role = {
 } as const;
 export type Role = ValueOf<typeof Role>;
 
+/** What a connection is used for, in `ClientInfo.kind`. */
+export const ClientKind = {
+  /** An ordinary connection. */
+  CLIENT: "client",
+  /** The link of an `observe`. */
+  OBSERVER: "observer",
+  /** The link of a replica server. */
+  REPLICA: "replica",
+} as const;
+export type ClientKind = ValueOf<typeof ClientKind>;
+
 /** The replication role of a server, in `Info.replication`. */
 export const ReplicationRole = {
   PRIMARY: "primary",
@@ -138,6 +149,7 @@ export const ReturnCode = {
   REPLICA_NOT_ALLOWED: 310,
   NOT_PRIMARY: 311,
   REPLICA_READ_ONLY: 312,
+  CLIENT_NOT_FOUND: 313,
   UNKNOWN_CONFIG_PARAM: 400,
   INVALID_CONFIG_VALUE: 401,
   CONFIG_NOT_RELOADABLE: 402,
@@ -236,6 +248,22 @@ export interface Info {
 export interface User {
   readonly name: string;
   readonly role: Role;
+}
+
+/** An open connection to the server, as listed by `client.admin.clients()`. */
+export interface ClientInfo {
+  /** Its number, for `client.admin.clientsKill()`; never reused while the server runs. */
+  readonly id: number;
+  /** The authenticated user, or null before the login. */
+  readonly user: string | null;
+  /** The client's address. */
+  readonly ip: string;
+  /** The client's port. */
+  readonly port: number;
+  /** What the connection is used for. */
+  readonly kind: ClientKind;
+  /** Seconds since it was opened. */
+  readonly age: number;
 }
 
 /** The loaded Lua scripts, as listed by `client.admin.scripts()`; each list is sorted by name. */

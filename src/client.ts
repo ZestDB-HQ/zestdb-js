@@ -17,6 +17,7 @@ import {
   Reply,
   Role,
   parseInfo,
+  type ClientInfo,
   type ConfigParam,
   type Duration,
   type Event,
@@ -510,6 +511,21 @@ export class AdminCommands<P = never> {
   /** Return the users and their roles, sorted by name. */
   users(): Out<P, User[]> {
     return this.#run(() => "user ls", (r) => list(r).map((u): User => ({ name: u.user, role: u.role })));
+  }
+
+  // Connections
+
+  /** Return the open connections to the server, the oldest first. */
+  clients(): Out<P, ClientInfo[]> {
+    return this.#run(() => "clients", (r) => list(r) as ClientInfo[]);
+  }
+
+  /**
+   * Close a connection at once, whatever it is doing, by the `id` of its `ClientInfo`. The client may
+   * connect again. Return false if no open connection has this id.
+   */
+  clientsKill(id: number): Out<P, boolean> {
+    return this.#run(() => `clients kill ${positiveInt(id, "id")}`, found, [313]);
   }
 
   // Scripts

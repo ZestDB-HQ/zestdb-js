@@ -151,6 +151,13 @@ export class FakeServer {
         return store.has(key) ? reply(0, store.get(key), 1) : reply(200);
       case "del":
         return store.delete(key) ? reply(0, "", 1) : reply(200);
+      case "clients":
+        if (rest !== "") return rest === "kill 3" ? reply(0, "", 1) : reply(313);
+        return reply(
+          0,
+          '[{"age":7,"id":3,"ip":"10.0.0.8","kind":"client","port":4242,"user":"bob"},{"age":0,"id":9,"ip":"::1","kind":"observer","port":1,"user":null}]',
+          2,
+        );
       case "check":
         if (rest === `${key} absent`) return reply(store.has(key) ? 207 : 0);
         if (!store.has(key)) return reply(200);

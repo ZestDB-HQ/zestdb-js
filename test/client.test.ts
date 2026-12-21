@@ -168,6 +168,15 @@ describe("client", () => {
     await assert.rejects(client.deleteIf("lock", 1 as unknown as string), TypeError);
   });
 
+  test("admin.clients", async () => {
+    const [bob, unknown] = await client.admin.clients();
+    assert.deepEqual(bob, { age: 7, id: 3, ip: "10.0.0.8", kind: zestdb.ClientKind.CLIENT, port: 4242, user: "bob" });
+    assert.equal(unknown!.user, null);
+    assert.equal(await client.admin.clientsKill(bob!.id), true);
+    assert.equal(await client.admin.clientsKill(5), false);
+    await assert.rejects(client.admin.clientsKill("3" as unknown as number), TypeError);
+  });
+
   test("check", async () => {
     assert.equal(await client.check("k", null), true);
     assert.equal(await client.check("k", "v"), false);

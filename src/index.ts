@@ -17,6 +17,7 @@ export {
   OBSERVE_TIMEOUT,
   TTL_MISSING,
   TTL_PERSISTENT,
+  ClientKind,
   ConfigParam,
   EventType,
   Match,
@@ -25,7 +26,7 @@ export {
   ReturnCode,
   Role,
 } from "./types.ts";
-export type { Archive, Duration, Event, Info, Key, ReloadResult, ReplicationInfo, ScriptList, Timestamp, User, Value } from "./types.ts";
+export type { Archive, ClientInfo, Duration, Event, Info, Key, ReloadResult, ReplicationInfo, ScriptList, Timestamp, User, Value } from "./types.ts";
 
 /** The package version. */
 export const version: string = createRequire(import.meta.url)("../package.json").version;

@@ -355,6 +355,12 @@ await admin.userAdd("carol", "n3w-pass", Role.READ);
 await admin.userRole("carol", Role.WRITE);
 await admin.users();                     // [{ name: 'bob', role: 'admin' }, ...]
 
+for (const c of await admin.clients()) {  // { id: 42, user: 'bob', ip: '10.0.0.8', port: 40022, kind: 'client', age: 12 }
+  if (c.user === "bob" && c.age > 86400) {
+    await admin.clientsKill(c.id);       // true: closed
+  }
+}
+
 await admin.scriptLoad("bank", await readFile("bank.lua", "utf8"));
 await admin.scripts();                   // { scripts: ['bank'], functions: [...], triggers: [...] }
 
@@ -366,6 +372,8 @@ await admin.listSaves();                 // archive names, oldest first
 ```
 
 `userAdd` and `userPasswd` send the password inside the command, so they warn when the connection has no TLS. `restore()` replaces the whole database with an archive: everything written since that archive is lost.
+
+`clients()` lists the open connections, and `clientsKill()` closes one at once. The client may connect again: to keep someone out, change the password or delete the user, which also closes their connections. Both need a ZestDB server that has the `clients` command.
 
 ## Errors
 
