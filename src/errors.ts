@@ -145,7 +145,7 @@ export class NotJsonError extends DataError {}
 export class PathNotFoundError extends DataError {}
 /** 300: wrong user or password, or the user is locked out for 60 s after 5 failures from this address. */
 export class AuthenticationError extends AccessError {}
-/** 301: the user's role does not allow this command. */
+/** 301: the user's role does not allow this command, or the key is outside the user's `keyPrefix`. */
 export class PermissionDeniedError extends AccessError {}
 /** 302: the user was deleted or its password changed; the connection is closed. */
 export class SessionRevokedError extends AccessError {}
