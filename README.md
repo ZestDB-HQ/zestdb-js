@@ -65,7 +65,7 @@ On Node.js 24, `await using client = await zestdb.connect(...)` closes the conne
 
 ## Documentation
 
-- [Guide](https://zestdb-hq.github.io/zestdb-js/guide/): connecting, values, expiration, pattern commands, following changes, pipelines, transactions, administration, errors, and what changes [coming from zestdb-py](https://zestdb-hq.github.io/zestdb-js/guide/#coming-from-zestdb-py).
+- [Guide](https://zestdb-hq.github.io/zestdb-js/guide/): connecting, values, JSON fields, expiration, pattern commands, following changes, pipelines, transactions, administration, errors, and what changes [coming from zestdb-py](https://zestdb-hq.github.io/zestdb-js/guide/#coming-from-zestdb-py).
 - [API reference](https://zestdb-hq.github.io/zestdb-js/api/): every function, class, enum, error and constant of the package.
 
 ## Development

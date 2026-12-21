@@ -276,6 +276,26 @@ Resolve the entries whose key matches `pattern`, as an object from key to value,
 - `limit`: Return only the entries of the `limit` smallest keys.
 - `after`: Return only the keys that sort after this one: the last key of the previous page.
 
+#### `client.jget()`
+
+```ts
+client.jget(key: string, pointer: string, options?: { default?: Value; raw?: boolean }): Promise<Value>
+```
+
+Resolve a part of the JSON value of `key`, without receiving the rest.
+
+**Arguments**
+
+- `key`: The key.
+- `pointer`: A JSON Pointer, such as `/address/city` or `/tags/0`; `""` is the whole document.
+- `default`: Returned when the key or that part does not exist; `null` by default. A JSON `null` also gives `null`.
+- `raw`: Return the JSON text exactly, without decoding (a string keeps its quotes).
+
+**Rejects with**
+
+- `InvalidPointerError`: `pointer` does not start with `/`, or has a `~` not followed by `0` or `1`.
+- `NotJsonError`: The value of `key` is not JSON.
+
 #### `client.info()`
 
 ```ts
@@ -449,6 +469,52 @@ Store `newValue` under `key` like `set()`, removing any TTL, and resolve the val
 
 - `TypeError`: `newValue` cannot be converted to JSON (`undefined`, a function, a `bigint`).
 - `EmptyValueError`: `newValue` is the empty string.
+
+#### `client.jset()`
+
+```ts
+client.jset(key: string, pointer: string, newValue: Value): Promise<boolean>
+```
+
+Replace or add a part of the JSON value of `key`. The rest and the TTL are kept.
+
+**Arguments**
+
+- `key`: The key.
+- `pointer`: A JSON Pointer; `/tags/-` appends to the array `tags`.
+- `newValue`: The new part. Unlike in `set()`, a string is a JSON string too: `"42"` stays a text.
+
+**Resolves**
+
+True if it was written, false if the key, or the parent of that part, does not exist.
+
+**Rejects with**
+
+- `InvalidPointerError`: `pointer` does not start with `/`, or has a `~` not followed by `0` or `1`.
+- `NotJsonError`: The value of `key` is not JSON.
+- `TypeError`: `newValue` cannot be converted to JSON (`undefined`, a function, a `bigint`).
+
+#### `client.jdel()`
+
+```ts
+client.jdel(key: string, pointer: string): Promise<boolean>
+```
+
+Delete a part of the JSON value of `key`. The rest and the TTL are kept.
+
+**Arguments**
+
+- `key`: The key.
+- `pointer`: A JSON Pointer, other than `""`: use `delete()` for the whole value.
+
+**Resolves**
+
+True if it was deleted, false if the key or that part does not exist.
+
+**Rejects with**
+
+- `InvalidPointerError`: `pointer` is empty, does not start with `/`, or has a `~` not followed by `0` or `1`.
+- `NotJsonError`: The value of `key` is not JSON.
 
 #### `client.expire()`
 
@@ -910,7 +976,7 @@ What happened to a key, in an `Event`.
 
 | Member | Value | Meaning |
 | --- | --- | --- |
-| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `incr`, `setBy`, a transaction, a script... |
+| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `incr`, `setBy`, a transaction, a script... |
 | `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. A key that expires gives no event. |
 
 ### `Role`
@@ -1129,6 +1195,7 @@ Error
 | 111 | `PayloadTooLargeError` | `RequestError` | The request exceeds 64 MiB (1 MiB before authentication). |
 | 112 | `InvalidIncrementError` | `RequestError` | The `incr` / `decr` increment is not an integer. |
 | 113 | `InvalidValueFormatError` | `RequestError` | A value is not between double quotes, or something follows it. |
+| 114 | `InvalidPointerError` | `RequestError` | `jget`, `jset` or `jdel` with an invalid JSON Pointer, or `jdel` on the whole document. |
 | 200 | `KeyNotFoundError` | `DataError` | The key does not exist, was deleted or has expired. |
 | 201 | `InvalidKeyError` | `DataError` | The key is longer than `MaxKeySize`. |
 | 202 | `ValueTooLargeError` | `DataError` | The value is longer than `MaxValueSize`. |
@@ -1141,6 +1208,8 @@ Error
 | 209 | `ArchiveNotFoundError` | `DataError` | `restore`: no such archive in `ArchiveStoragePath`. |
 | 210 | `InvalidArchiveError` | `DataError` | `restore`: the archive is unreadable or unsafe; the database is left unchanged. |
 | 211 | `TransactionConflictError` | `DataError` | A `check` of a transaction failed, and nothing was applied. Read the values again and retry. |
+| 212 | `NotJsonError` | `DataError` | `jget`, `jset` or `jdel` on a value that is not JSON. |
+| 213 | `PathNotFoundError` | `DataError` | The pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. |
 | 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures. |
 | 301 | `PermissionDeniedError` | `AccessError` | The user's role does not allow this command. |
 | 302 | `SessionRevokedError` | `AccessError` | The user was deleted or its password changed; the connection is closed. |
@@ -1201,7 +1270,7 @@ These are TypeScript types only; they do not exist at runtime.
 | `Duration` | `number` | A relative duration, in whole seconds. |
 | `Timestamp` | `number \| Date` | An absolute date: milliseconds since the Unix epoch, or a `Date`. |
 | `ConnectOptions` | | The options of [`connect()`](#connect). |
-| `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget), `getdel()` and `getset()`. |
+| `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget), `jget()`, `getdel()` and `getset()`. |
 | `SetOptions` | `{ ttl?, expireAt? }` | The options of [`client.set()`](#clientset). |
 | `LimitOptions` | `{ limit? }` | The options of `setBy()` and `deleteBy()`. |
 | `PageOptions` | `{ limit?, after? }` | The options of `keys()` and `getBy()`. |

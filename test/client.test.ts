@@ -180,6 +180,28 @@ describe("client", () => {
     await assert.rejects(client.check("k", undefined as unknown as string), TypeError);
   });
 
+  test("JSON fields", async () => {
+    assert.equal(await client.jget("u", "/a", { default: "?" }), "?");
+    assert.equal(await client.jset("u", "/a", 1), false);
+    assert.equal(await client.jdel("u", "/a"), false);
+    await client.set("u", { n: 1, o: { x: [1] } });
+    assert.equal(await client.jget("u", "/n"), 1);
+    assert.deepEqual(await client.jget("u", "/o"), { x: [1] });
+    assert.equal(await client.jget("u", "/none"), null);
+    assert.equal(await client.jset("u", "/first name", 'B"ob'), true);
+    assert.equal(server.commands.at(-1), 'jset u "/first name" "\\"B\\\\\\"ob\\""');
+    assert.equal(await client.jget("u", "/first name"), 'B"ob');
+    assert.equal(await client.jget("u", "/first name", { raw: true }), '"B\\"ob"');
+    assert.equal(await client.jset("u", "/n", "42"), true);
+    assert.equal(await client.jget("u", "/n"), "42");
+    assert.equal(await client.jdel("u", "/n"), true);
+    assert.equal(await client.jdel("u", "/n"), false);
+    const p = client.pipeline().jset("u", "/b", null).jget("u", "/b", { raw: true }).jdel("u", "/b");
+    assert.deepEqual(await p.execute(), [true, "null", true]);
+    await assert.rejects(client.jget("u", "n"), zestdb.InvalidPointerError);
+    await assert.rejects(client.jset("u", "/n", undefined as unknown as string), TypeError);
+  });
+
   test("getdel and getset", async () => {
     assert.equal(await client.getset("k", { a: 1 }), null);
     assert.deepEqual(await client.getset("k", { a: 2 }, { default: "?" }), { a: 1 });

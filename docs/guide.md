@@ -5,6 +5,7 @@ This guide walks through the `zestdb-js` package. Every function, class and erro
 - [Installing](#installing)
 - [Connecting](#connecting)
 - [Keys and values](#keys-and-values)
+- [JSON fields](#json-fields)
 - [Expiration](#expiration)
 - [Atomic operations](#atomic-operations)
 - [Pattern commands](#pattern-commands)
@@ -93,6 +94,28 @@ await client.delete("user:1");              // true: the key existed
 - On reading, stored text that is valid JSON comes back decoded, and any other text comes back as a string. So `set("n", "42")` then `get("n")` gives `42`, a number.
 - `get(key, { raw: true })` returns the stored text exactly, without decoding. Use it when the difference matters: a stored `"null"` otherwise reads as `null`, like a missing key.
 - An empty string is refused with `EmptyValueError`.
+
+## JSON fields
+
+Read or change one part of a JSON value, without exchanging the rest:
+
+```js
+await client.set("user:1", { name: "Bob", address: { city: "Paris" }, tags: ["a"] });
+
+await client.jget("user:1", "/address/city");             // 'Paris'
+await client.jset("user:1", "/address/city", "Lyon");     // true: replaced
+await client.jset("user:1", "/age", 42);                  // true: added
+await client.jset("user:1", "/tags/-", "b");              // true: appended
+await client.jdel("user:1", "/name");                     // true: deleted
+await client.jget("user:1", "/name", { default: "?" });   // '?'
+```
+
+- The path is a [JSON Pointer](https://datatracker.ietf.org/doc/html/rfc6901): `/` before each field name or array index. In a name, write `~1` for `/` and `~0` for `~`.
+- `jset` only creates the last part of the path. It gives `false` if the key or the parent does not exist, and `jdel` if there is nothing to delete.
+- Clients that change different fields of a key at the same time lose nothing.
+- `NotJsonError` means that the stored value is not JSON.
+
+They need a ZestDB server that has the `jget` command.
 
 ## Expiration
 
@@ -373,7 +396,7 @@ try {
 | `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
 | `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
 
-The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`.
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `jget`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `jset`, `jdel`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`.
 
 `err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
 

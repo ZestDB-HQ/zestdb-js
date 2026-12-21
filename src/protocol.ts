@@ -16,7 +16,11 @@ export function token(username: string, password: string): string {
 
 /** A string is sent as is; anything else as JSON. */
 export function encodeValue(value: unknown): string {
-  if (typeof value === "string") return value;
+  return typeof value === "string" ? value : encodeJson(value);
+}
+
+/** Any value as JSON, strings included. */
+export function encodeJson(value: unknown): string {
   const json = JSON.stringify(value);
   if (json === undefined) throw new TypeError(`cannot store ${typeof value} as JSON`);
   return json;

@@ -108,6 +108,8 @@ export class PayloadTooLargeError extends RequestError {}
 export class InvalidIncrementError extends RequestError {}
 /** 113: a value is not between double quotes, or something follows it. */
 export class InvalidValueFormatError extends RequestError {}
+/** 114: `jget`, `jset` or `jdel` with an invalid JSON Pointer, or `jdel` on the whole document. */
+export class InvalidPointerError extends RequestError {}
 /** 200: the key does not exist, was deleted or has expired. */
 export class KeyNotFoundError extends DataError {}
 /** 201: the key is longer than `MaxKeySize`. */
@@ -137,6 +139,10 @@ export class TransactionConflictError extends DataError {
     return (this.response as { index: number }).index;
   }
 }
+/** 212: `jget`, `jset` or `jdel` on a value that is not JSON. */
+export class NotJsonError extends DataError {}
+/** 213: the pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. */
+export class PathNotFoundError extends DataError {}
 /** 300: wrong user or password, or the user is locked out for 60 s after 5 failures. */
 export class AuthenticationError extends AccessError {}
 /** 301: the user's role does not allow this command. */
@@ -209,6 +215,7 @@ const BY_CODE: Record<number, typeof ZestError> = {
   111: PayloadTooLargeError,
   112: InvalidIncrementError,
   113: InvalidValueFormatError,
+  114: InvalidPointerError,
   200: KeyNotFoundError,
   201: InvalidKeyError,
   202: ValueTooLargeError,
@@ -221,6 +228,8 @@ const BY_CODE: Record<number, typeof ZestError> = {
   209: ArchiveNotFoundError,
   210: InvalidArchiveError,
   211: TransactionConflictError,
+  212: NotJsonError,
+  213: PathNotFoundError,
   300: AuthenticationError,
   301: PermissionDeniedError,
   302: SessionRevokedError,

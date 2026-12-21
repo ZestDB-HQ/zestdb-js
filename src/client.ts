@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import * as tls from "node:tls";
 import * as errors from "./errors.ts";
-import { buildFrame, decodeValue, encodeValue, parseEvent, parseReplies, parseResults, quote, token } from "./protocol.ts";
+import { buildFrame, decodeValue, encodeJson, encodeValue, parseEvent, parseReplies, parseResults, quote, token } from "./protocol.ts";
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT,
@@ -259,6 +259,23 @@ export abstract class Commands<P = never> {
     return this._run(() => `getby${pattern(match, pattern_)}${page(options)}`, entries);
   }
 
+  /**
+   * Return the part of the JSON value of `key` at `pointer`, a JSON Pointer such as `/address/city` or
+   * `/tags/0` (`""` is the whole document). `default` is returned when the key or that part does not
+   * exist; with `raw`, the JSON text is returned as is (a string keeps its quotes).
+   *
+   * @throws InvalidPointerError `pointer` does not start with `/`, or has a `~` not followed by `0` or `1`.
+   * @throws NotJsonError The value of `key` is not JSON.
+   */
+  jget(key: string, pointer: string, options: GetOptions = {}): Out<P, Value> {
+    const { default: fallback = null, raw = false } = options;
+    return this._run(
+      () => `jget ${word(key, "key")} ${quote(pointer)}`,
+      (r) => (r.code !== 0 ? fallback : raw ? r.rawResponse : value(r)),
+      [200, 213],
+    );
+  }
+
   /** Return the database summary. Allowed to the read role. */
   info(): Out<P, Info> {
     return this._run(() => "info", (r) => parseInfo(dict(r)));
@@ -367,6 +384,34 @@ export abstract class Commands<P = never> {
       // The server never stores an empty value: an empty response means there was none
       (r) => (r.rawResponse === "" ? fallback : raw ? r.rawResponse : value(r)),
     );
+  }
+
+  /**
+   * Replace or add the part of the JSON value of `key` at `pointer` (`/tags/-` appends to the array
+   * `tags`). The rest and the TTL are kept. Unlike in `set()`, a string is a JSON string too: `"42"`
+   * stays a text. Return false if the key, or the parent of that part, does not exist.
+   *
+   * @throws InvalidPointerError `pointer` does not start with `/`, or has a `~` not followed by `0` or `1`.
+   * @throws NotJsonError The value of `key` is not JSON.
+   */
+  jset(key: string, pointer: string, newValue: Value): Out<P, boolean> {
+    return this._run(
+      () => `jset ${word(key, "key")} ${quote(pointer)} ${quote(encodeJson(newValue))}`,
+      found,
+      [200, 213],
+    );
+  }
+
+  /**
+   * Delete the part of the JSON value of `key` at `pointer`. The rest and the TTL are kept. Return false
+   * if the key or that part does not exist.
+   *
+   * @throws InvalidPointerError `pointer` is empty (use `delete()`), does not start with `/`, or has a `~`
+   *   not followed by `0` or `1`.
+   * @throws NotJsonError The value of `key` is not JSON.
+   */
+  jdel(key: string, pointer: string): Out<P, boolean> {
+    return this._run(() => `jdel ${word(key, "key")} ${quote(pointer)}`, found, [200, 213]);
   }
 
   /** Make `key` expire after `seconds`. Return false if the key does not exist. */

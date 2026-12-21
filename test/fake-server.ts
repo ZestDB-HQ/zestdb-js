@@ -155,6 +155,21 @@ export class FakeServer {
         if (rest === `${key} absent`) return reply(store.has(key) ? 207 : 0);
         if (!store.has(key)) return reply(200);
         return reply(store.get(key) === values[0] ? 0 : 208);
+      case "jget":
+      case "jset":
+      case "jdel": {
+        // Only the fields of the document itself
+        if (!store.has(key)) return reply(200);
+        if (!values[0]!.startsWith("/")) return reply(114);
+        const doc = JSON.parse(store.get(key)!) as Record<string, unknown>;
+        const field = values[0]!.slice(1);
+        if (name !== "jset" && !(field in doc)) return reply(213);
+        if (name === "jget") return reply(0, JSON.stringify(doc[field]), 1);
+        if (name === "jset") doc[field] = JSON.parse(values[1]!);
+        else delete doc[field];
+        store.set(key, JSON.stringify(doc));
+        return reply(0, "", 1);
+      }
       case "getdel": {
         const old = store.get(key);
         return store.delete(key) ? reply(0, old, 1) : reply(200);
