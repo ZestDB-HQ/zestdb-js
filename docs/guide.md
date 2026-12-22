@@ -235,7 +235,7 @@ while (true) {
 }
 ```
 
-A key present from the first page to the last is returned exactly once. Each page scans all the keys in the server's memory, so prefer large pages.
+A key present from the first page to the last is returned exactly once. With `PREFIX` or no pattern, a page only costs the entries it returns; with the other modes, the server also tests the keys in between, so prefer large pages when few of them match.
 
 - JavaScript objects always list keys made only of digits (`"42"`) first, in numeric order, so the last key of a `getBy` page is then not the right one. Page such keys with `keys`, which gives an array in the server's order.
 - `after` needs a ZestDB server that has the `delif` command: an older one ignores it in `getBy` and would answer the first page forever.
