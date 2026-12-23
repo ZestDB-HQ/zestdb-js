@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import * as zestdb from "../src/index.ts";
-import { buildFrame, parseReplies } from "../src/protocol.ts";
+import { buildFrame, decodeValue, parseReplies } from "../src/protocol.ts";
 import { FakeServer, PASSWORD, USER, reply } from "./fake-server.ts";
 
 // --- protocol ------------------------------------------------------------------------------------
@@ -47,6 +47,21 @@ describe("protocol", () => {
 
   test("parseReplies rejects extra replies", () => {
     assert.throws(() => parseReplies(Buffer.from(reply() + "\n" + reply() + "\n"), 1), zestdb.ProtocolError);
+  });
+
+  test("decodeValue decodes valid JSON only", () => {
+    const decoded: [string, unknown][] = [
+      ["42", 42],
+      [" -1.5e3\n", -1500],
+      ["true", true],
+      ["null", null],
+      ['"a"', "a"],
+      ['\t{"a": [1]}', { a: [1] }],
+    ];
+    for (const [text, value] of decoded) assert.deepEqual(decodeValue(text), value);
+    // Dates, ids and words that start like JSON, and malformed JSON
+    const kept = "v_1|2026-12-22|3f2a|01|1.|-|1 2|true story|{a}|[1|NaN|-Infinity|[NaN]".split("|");
+    for (const text of [...kept, "", " ", "\ufeff1", "\u0661"]) assert.equal(decodeValue(text), text);
   });
 });
 
@@ -495,6 +510,18 @@ describe("observe", () => {
 // --- connection ----------------------------------------------------------------------------------
 
 describe("connection", () => {
+  test("a reply is read whole wherever it is cut", async () => {
+    await client.set("a", "1");
+    await client.set("b", "x");
+    const whole = [reply(0, "1", 1), reply(200), reply(0, "x", 1)].join("\r\n\r\n") + "\n";
+    for (let cut = 1; cut < whole.length; cut++) {
+      const inSeparator = "\r\n".includes(whole[cut - 1]!);
+      if (!inSeparator && cut !== whole.length - 1) continue; // elsewhere, the chunk does not end with a newline
+      server.cut = cut;
+      assert.deepEqual(await client.pipeline().get("a").get("absent").get("b").execute(), [1, null, "x"]);
+    }
+  });
+
   test("reconnects when the server closed an idle connection", async () => {
     await client.set("a", "1");
     server.dropConnections();

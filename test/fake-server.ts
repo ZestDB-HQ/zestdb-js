@@ -50,6 +50,8 @@ export class FakeServer {
   commands: string[] = [];
   /** When true, commands are recorded but never answered. */
   silent = false;
+  /** Where to cut each reply, to send it in two chunks; null to send it whole. */
+  cut: number | null = null;
   port = 0;
   observers: net.Socket[] = [];
   /** Sent along with the reply to `observe`. */
@@ -109,7 +111,11 @@ export class FakeServer {
           socket.write(reply() + "\n" + this.eventsWithReply);
           continue;
         }
-        if (!this.silent) socket.write(commands.map((c) => this.handle(c)).join("\r\n\r\n") + "\n");
+        if (this.silent) continue;
+        const text = commands.map((c) => this.handle(c)).join("\r\n\r\n") + "\n";
+        const cut = this.cut ?? text.length;
+        socket.write(text.slice(0, cut));
+        if (cut < text.length) setTimeout(() => socket.write(text.slice(cut)), 5);
       }
     });
   }

@@ -26,8 +26,12 @@ export function encodeJson(value: unknown): string {
   return json;
 }
 
+/** Valid JSON starts an object, an array or a string, or is just a number, a boolean or null. */
+const MAYBE_JSON = /^[ \t\r\n]*(?:[{["]|(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null)[ \t\r\n]*$)/;
+
 /** Decode a stored text that is valid JSON; return any other text unchanged. */
 export function decodeValue(text: string): unknown {
+  if (!MAYBE_JSON.test(text)) return text; // failing to decode it would cost more than reading its reply
   try {
     return JSON.parse(text);
   } catch {

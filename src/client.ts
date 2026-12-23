@@ -714,7 +714,9 @@ class Connection {
       return;
     }
     this.#chunks.push(chunk);
-    if (chunk.at(-1) !== 0x0a) return; // every reply ends with a newline: only try to parse then
+    // The last reply ends with a newline, the separator between two replies with "\r\n":
+    // a chunk that stops between two of them must not decode all those before it again
+    if (chunk.at(-1) !== 0x0a || chunk.at(-2) === 0x0d) return;
     try {
       const replies = parseReplies(Buffer.concat(this.#chunks), this.#pending.count);
       if (replies) {
