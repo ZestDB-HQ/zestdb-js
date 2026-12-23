@@ -1,6 +1,6 @@
 {
   "name": "zestdb-js",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Official JavaScript client for ZestDB, a disk-persistent key-value database written in C++",
   "keywords": [
     "zestdb",
