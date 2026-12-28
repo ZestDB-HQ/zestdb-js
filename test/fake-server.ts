@@ -56,6 +56,8 @@ export class FakeServer {
   observers: net.Socket[] = [];
   /** Sent along with the reply to `observe`. */
   eventsWithReply = "";
+  /** The response to `observe`; an older server gives an empty one. */
+  observeResponse = '{"historyId":"h1","nextSeq":5}';
   readonly #sockets = new Set<net.Socket>();
   readonly #server = net.createServer((socket) => this.#serve(socket));
 
@@ -107,8 +109,12 @@ export class FakeServer {
         }
         this.commands.push(...commands);
         if (commands[0]!.startsWith("observe ") && !commands[0]!.endsWith(" (")) {
+          if (commands[0]!.includes(" from lost ")) {
+            socket.write(reply(214) + "\n");
+            continue;
+          }
           this.observers.push(socket);
-          socket.write(reply() + "\n" + this.eventsWithReply);
+          socket.write(reply(0, this.observeResponse) + "\n" + this.eventsWithReply);
           continue;
         }
         if (this.silent) continue;

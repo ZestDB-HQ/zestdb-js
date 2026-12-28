@@ -469,13 +469,68 @@ describe("observe", () => {
 
   test("errors", async () => {
     await assert.rejects(client.observe("sw", "a b"), RangeError);
-    await assert.rejects(client.observe("sw", "a", { on: "expire" as zestdb.EventType }), RangeError);
+    await assert.rejects(client.observe("sw", "a", { on: "get" as zestdb.EventType }), RangeError);
+    await assert.rejects(client.observe("sw", "a", { resume: { historyId: "a b", seq: 1 } }), RangeError);
     assert.deepEqual(server.commands, []);
     await assert.rejects(client.observe("re", "("), zestdb.InvalidRegexError);
     server.eventsWithReply = '{"event":"?"}\n';
     await assert.rejects((await client.observe("sw", "a")).next(), zestdb.ProtocolError);
     await client.close();
     await assert.rejects(client.observe("sw", "a"), zestdb.ConnectionError);
+  });
+
+  test("expiries", async () => {
+    server.eventsWithReply = '{"event":"expire","key":"s:1","seq":9}\n';
+    const stream = await client.observe("sw", "s:", { on: [zestdb.EventType.SET, "expire"] });
+    assert.deepEqual((await stream.next()).value, { type: "expire", key: "s:1", value: null, seq: 9 });
+    stream.close();
+    assert.deepEqual(server.commands, ["observe sw s: on set expire"]);
+  });
+
+  test("resumes from a position", async () => {
+    server.eventsWithReply = SET + DEL;
+    const stream = await client.observe("sw", "s:");
+    assert.deepEqual(stream.position, { historyId: "h1", seq: 5 });
+    await stream.next();
+    stream.close();
+    assert.deepEqual(stream.position, { historyId: "h1", seq: 7 }); // DEL is received, not given
+    server.eventsWithReply = "";
+    const again = await client.observe("sw", "s:", { on: "del", resume: stream.position });
+    assert.deepEqual(again.position, { historyId: "h1", seq: 7 }); // not 5: the changes since 7 are still to come
+    again.close();
+    assert.equal(server.commands.at(-1), "observe sw s: on del from h1 7");
+    await assert.rejects(client.observe("sw", "s:", { resume: { historyId: "lost", seq: 1 } }), zestdb.HistoryLostError);
+
+    server.observeResponse = ""; // an older server
+    server.eventsWithReply = SET;
+    const old = await client.observe("sw", "s:");
+    await old.next();
+    assert.equal(old.position, null);
+    old.close();
+  });
+
+  test("several patterns on one connection", async () => {
+    const stream = await client.observe("sw", "s:");
+    server.observers[0]!.write(SET + "\n" + DEL); // before the reply to the next observe
+    server.eventsWithReply = '{"event":"set","key":"t","seq":3,"value":"x"}\n';
+    await stream.observe("eq", "t", { on: "set", resume: { historyId: "h1", seq: 2 } });
+    const seen: number[][] = [];
+    for (let i = 0; i < 3; i++) seen.push([(await stream.next()).value!.seq, stream.position!.seq]);
+    assert.deepEqual(seen, [[7, 2], [9, 2], [3, 3]]);
+
+    // While next() waits; a refusal leaves the stream open
+    server.eventsWithReply = "";
+    const next = stream.next();
+    await Promise.all([stream.observe("sw", "a"), stream.observe("sw", "b"), assert.rejects(stream.observe("re", "("), zestdb.InvalidRegexError)]);
+    server.observers[0]!.write(DEL);
+    assert.equal((await next).value!.seq, 9);
+
+    const lost = stream.next();
+    const pending = stream.observe("sw", "c");
+    stream.close();
+    await assert.rejects(pending, zestdb.ConnectionError);
+    assert.ok((await lost).done);
+    await assert.rejects(stream.observe("sw", "d"), zestdb.ConnectionError);
   });
 
   test("a lost connection rejects, after the events already received", async () => {

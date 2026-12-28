@@ -257,32 +257,41 @@ for await (const event of await client.observe(Match.PREFIX, "sensor:")) {
 }
 ```
 
-`{ on: "set" }` or `{ on: "del" }` receives only one kind of event. The `read` role is enough, and a user limited to a key prefix only receives the changes of its own keys. `expire`, `persist` and a key that expires give no event.
+`on` chooses the events: `"set"`, `"del"`, `"expire"`, or an array of them. Without it, the loop receives the writes and the deletions, so ask for the keys that reach the end of their TTL with `{ on: ["set", "del", "expire"] }`. The `read` role is enough, and a user limited to a key prefix only receives the changes of its own keys. The commands `expire` and `persist` give no event.
 
-Each observer has its own connection, so `client` stays usable inside the loop; it counts in the server's `MaxConnections`. Leaving the loop closes it. To end the loop from elsewhere, keep the observer and call `close()` on it.
+Each observer has its own connection, so `client` stays usable inside the loop; it counts in the server's `MaxConnections`. Leaving the loop closes it. To end the loop from elsewhere, keep the observer and call `close()` on it. To follow several patterns on one connection, add them with `await stream.observe(Match.PREFIX, "alarm:")`, even while the loop waits.
 
-If the connection is lost, the loop rejects with `ConnectionError`. The client does not reconnect by itself, because the changes made meanwhile are lost. To keep a copy up to date, start observing before reading the current state, and do both again after an error:
+If the connection is lost, the loop rejects with `ConnectionError`. The client does not reconnect by itself: observe again with `{ resume: stream.position }`, and the server first sends the changes made meanwhile. The last event received comes again, since the others of its transaction may have been lost.
+
+The server only keeps its last writes in memory. When it no longer has them all, or after its restart or a `restore`, `observe()` rejects with `HistoryLostError`: read the keys again. To keep a copy up to date, start observing before reading the current state:
 
 ```js
 import { setTimeout as sleep } from "node:timers/promises";
 
+let cache;
+let position = null;
 while (true) {
   let stream;
   try {
-    stream = await client.observe(Match.PREFIX, "config:");
-    const cache = new Map(Object.entries(await client.getBy(Match.PREFIX, "config:")));
+    stream = await client.observe(Match.PREFIX, "config:", { on: Object.values(EventType), resume: position });
+    if (!position) cache = new Map(Object.entries(await client.getBy(Match.PREFIX, "config:")));
+    position = stream.position;
     for await (const event of stream) {
       if (event.type === EventType.SET) cache.set(event.key, event.value);
       else cache.delete(event.key);
+      position = stream.position;
     }
   } catch (err) {
-    if (!(err instanceof zestdb.ConnectionError)) throw err;
-    await sleep(1000);
+    if (err instanceof zestdb.HistoryLostError) position = null;
+    else if (err instanceof zestdb.ConnectionError) await sleep(1000);
+    else throw err;
   } finally {
     stream?.close();
   }
 }
 ```
+
+`"expire"`, several events, `resume` and `stream.observe()` need a server later than 0.5.1. An older one refuses the first three with `InvalidModeError`, and closes the connection on the last.
 
 The server closes the connection when it stops, after a `restore`, when the user is deleted or its password or key prefix changes, on a `clientsKill()`, and when more than 16 MiB of events wait to be read: keep the loop fast.
 

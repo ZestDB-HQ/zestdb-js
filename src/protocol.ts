@@ -110,7 +110,7 @@ export function parseEvent(line: Buffer, raw: boolean): Event {
   }
   const isSet = obj?.event === EventType.SET;
   if (
-    (!isSet && obj?.event !== EventType.DELETE) ||
+    (!isSet && obj?.event !== EventType.DELETE && obj?.event !== EventType.EXPIRE) ||
     typeof obj.key !== "string" ||
     typeof obj.seq !== "number" ||
     (isSet && typeof obj.value !== "string")

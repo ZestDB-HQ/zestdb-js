@@ -152,6 +152,8 @@ export class TransactionConflictError extends DataError {
 export class NotJsonError extends DataError {}
 /** 213: the pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. */
 export class PathNotFoundError extends DataError {}
+/** 214: `observe()` cannot resume, the server no longer has every change since that position: observe without `resume`, then read the keys again. */
+export class HistoryLostError extends DataError {}
 /** 300: wrong user or password, or the user is locked out for 60 s after 5 failures from this address. */
 export class AuthenticationError extends AccessError {}
 /** 301: the user's role does not allow this command, or the key is outside the user's `keyPrefix`. */
@@ -241,6 +243,7 @@ const BY_CODE: Record<number, typeof ZestError> = {
   211: TransactionConflictError,
   212: NotJsonError,
   213: PathNotFoundError,
+  214: HistoryLostError,
   300: AuthenticationError,
   301: PermissionDeniedError,
   302: SessionRevokedError,

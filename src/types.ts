@@ -51,8 +51,10 @@ export type Match = ValueOf<typeof Match>;
 export const EventType = {
   /** A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `incr`, `setBy`, a transaction, a script... */
   SET: "set",
-  /** The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. A key that expires gives no event. */
+  /** The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. */
   DELETE: "del",
+  /** The key reached the end of its TTL. Only received when `on` asks for it. */
+  EXPIRE: "expire",
 } as const;
 export type EventType = ValueOf<typeof EventType>;
 
@@ -139,6 +141,7 @@ export const ReturnCode = {
   TRANSACTION_CONFLICT: 211,
   NOT_JSON: 212,
   PATH_NOT_FOUND: 213,
+  HISTORY_LOST: 214,
   AUTH_FAILED: 300,
   PERMISSION_DENIED: 301,
   SESSION_REVOKED: 302,
@@ -197,13 +200,21 @@ export class Reply {
 
 /** A change of a key, received from `Client.observe()`. */
 export interface Event {
-  /** Whether a value was written or the key deleted. */
+  /** Whether a value was written, or the key deleted or expired. */
   readonly type: EventType;
   /** The key. */
   readonly key: string;
-  /** The new value, decoded like `get()`; null for a deletion. A stored `null` also gives null: check `type`. */
+  /** The new value, decoded like `get()`; null for a deletion or an expiry. A stored `null` also gives null: check `type`. */
   readonly value: Value;
-  /** The sequence number of the write. It grows with gaps, the writes of one transaction share it, and it starts over when the server restarts. */
+  /** The sequence number of the change. It grows with gaps, the writes of one transaction share it, and it starts over when the server restarts. */
+  readonly seq: number;
+}
+
+/** Where an `Observer` is in the changes of its server, to resume from there. */
+export interface Position {
+  /** The history the number belongs to: the server draws a new one when it starts and after a `restore`. */
+  readonly historyId: string;
+  /** The number of the first change to receive. */
   readonly seq: number;
 }
 

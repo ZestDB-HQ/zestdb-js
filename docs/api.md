@@ -135,7 +135,7 @@ Return a new [Transaction](#transaction), whose writes are applied together or n
 #### `client.observe()`
 
 ```ts
-client.observe(match: Match, keys: string, options?: { on?: EventType | null; raw?: boolean }): Promise<Observer>
+client.observe(match: Match, keys: string, options?: { on?: EventType | readonly EventType[] | null; resume?: Position | null; raw?: boolean }): Promise<Observer>
 ```
 
 Follow the changes of the matching keys, as they happen.
@@ -146,12 +146,15 @@ Opens a connection of its own, with this client's credentials: the client stays 
 
 - `match`: How `keys` selects keys.
 - `keys`: The pattern, without whitespace.
-- `on`: Receive only the writes (`"set"`) or only the deletions (`"del"`); `null` (the default) for both.
+- `on`: What to receive, one or several of `"set"`, `"del"` and `"expire"`; `null` (the default) for the writes and the deletions.
+- `resume`: The [`position`](#observerposition) of an earlier observer, to also receive the changes made since. The last one it gave comes again.
 - `raw`: Give the stored text exactly, without JSON decoding.
 
 **Rejects with**
 
 - `InvalidRegexError`: The server refused the regex, or does not know this `match`.
+- `HistoryLostError`: The server no longer has every change since `resume`: observe without it, then read the keys again.
+- `InvalidModeError`: `on` is empty, or the server is too old for `"expire"`, several events or `resume`.
 - `UnknownCommandError`: The server is too old for `observe`.
 
 #### `client.executeCommand()`
@@ -963,7 +966,7 @@ The changes of some keys, on a connection of its own. Create it with `client.obs
 
 Iterate it with `for await`: each turn waits for the next change and gives an [`Event`](#event). Leaving the loop closes the connection, as do `close()` and `using`.
 
-A lost connection rejects with ConnectionError (TimeoutError if the server went silent) and ends the observer. It never reconnects by itself, as the changes made meanwhile would be missed without notice: observe again, then read the keys again. The server also closes the connection after a `restore`, when the user is deleted or changes password, and when the events are read too slowly.
+A lost connection rejects with ConnectionError (TimeoutError if the server went silent) and ends the observer. It never reconnects by itself: observe again with `resume: observer.position` to get the changes made meanwhile or, if the server no longer has them, observe then read the keys again. The server also closes the connection after a `restore`, when the user is deleted or changes password, and when the events are read too slowly.
 
 #### `observer.next()`
 
@@ -972,6 +975,29 @@ observer.next(): Promise<IteratorResult<Event, undefined>>
 ```
 
 Wait for the next change. `done` is true once the observer is closed.
+
+#### `observer.position`
+
+```ts
+observer.position: Position | null
+```
+
+Where to `resume` from after a lost connection: the last change given by the iteration. It stays readable once the observer is closed. `null` if the server is too old to resume.
+
+#### `observer.observe()`
+
+```ts
+observer.observe(match: Match, keys: string, options?: { on?: EventType | readonly EventType[] | null; resume?: Position | null }): Promise<void>
+```
+
+Also follow the keys matching `keys`, on the same connection (64 patterns at most). It may be called while the loop waits for a change.
+
+A change that several patterns select is received once. The options and the errors are those of [`client.observe()`](#clientobserve). A refusal by the server leaves the observer as it was. To resume an observer of several patterns, give its `position` to each of them.
+
+**Rejects with**
+
+- `PayloadTooLargeError`: The observer already has 64 patterns.
+- `ConnectionError`: The observer is closed, or the server is too old and closed the connection.
 
 #### `observer.close()`
 
@@ -1046,7 +1072,8 @@ What happened to a key, in an `Event`.
 | Member | Value | Meaning |
 | --- | --- | --- |
 | `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `incr`, `setBy`, a transaction, a script... |
-| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. A key that expires gives no event. |
+| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. |
+| `EXPIRE` | `"expire"` | The key reached the end of its TTL. Only received when `on` asks for it. |
 
 ### `Role`
 
@@ -1132,10 +1159,19 @@ Properties: `type, key, value, seq`
 
 A change of a key, received from `client.observe()`.
 
-- `type`: Whether a value was written or the key deleted.
+- `type`: Whether a value was written, or the key deleted or expired.
 - `key`: The key.
-- `value`: The new value, decoded like `get()`; `null` for a deletion. A stored `null` also gives `null`: check `type`.
-- `seq`: The sequence number of the write. It grows with gaps, the writes of one transaction share it, and it starts over when the server restarts.
+- `value`: The new value, decoded like `get()`; `null` for a deletion or an expiry. A stored `null` also gives `null`: check `type`.
+- `seq`: The sequence number of the change. It grows with gaps, the writes of one transaction share it, and it starts over when the server restarts.
+
+### `Position`
+
+Properties: `historyId, seq`
+
+Where an [Observer](#observer) is in the changes of its server, to resume from there. A plain object, which can be saved as JSON.
+
+- `historyId`: The history the number belongs to: the server draws a new one when it starts and after a `restore`.
+- `seq`: The number of the first change to receive.
 
 ### `Info`
 
@@ -1295,7 +1331,7 @@ Error
 | 103 | `MissingValueError` | `RequestError` | The command needs a value, or `script load` needs the code. |
 | 104 | `MissingPatternError` | `RequestError` | A mode was given without a pattern. |
 | 105 | `MissingArgumentsError` | `RequestError` | Not enough arguments. |
-| 106 | `InvalidModeError` | `RequestError` | `deleteBy()` with an invalid mode, or a regex that is invalid, too complex or uses back-references. Also `observe` when what it should report is not `set` or `del`. |
+| 106 | `InvalidModeError` | `RequestError` | `deleteBy()` with an invalid mode, or a regex that is invalid, too complex or uses back-references. Also `observe` when `on` is empty, or when the server is too old for `"expire"`, several events or `resume`. |
 | 107 | `InvalidRegexError` | `RequestError` | Invalid mode, or a regex that is invalid, too complex, too slow or uses back-references. |
 | 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. |
 | 109 | `InvalidTtlError` | `RequestError` | The TTL is not a positive integer. |
@@ -1318,6 +1354,7 @@ Error
 | 211 | `TransactionConflictError` | `DataError` | A `check` of a transaction failed, and nothing was applied. Read the values again and retry. |
 | 212 | `NotJsonError` | `DataError` | `jget`, `jset` or `jdel` on a value that is not JSON. |
 | 213 | `PathNotFoundError` | `DataError` | The pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. |
+| 214 | `HistoryLostError` | `DataError` | `observe()` cannot `resume`: the server no longer has every change since that position. Observe without `resume`, then read the keys again. |
 | 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures from this address. |
 | 301 | `PermissionDeniedError` | `AccessError` | The user's role does not allow this command, or the key is outside the user's `keyPrefix`. |
 | 302 | `SessionRevokedError` | `AccessError` | The user was deleted or its password changed; the connection is closed. |
@@ -1384,6 +1421,6 @@ These are TypeScript types only; they do not exist at runtime.
 | `SetOptions` | `{ ttl?, expireAt? }` | The options of [`client.set()`](#clientset). |
 | `LimitOptions` | `{ limit? }` | The options of `setBy()` and `deleteBy()`. |
 | `PageOptions` | `{ limit?, after? }` | The options of `keys()` and `getBy()`. |
-| `ObserveOptions` | `{ on?, raw? }` | The options of [`client.observe()`](#clientobserve). |
+| `ObserveOptions` | `{ on?, resume?, raw? }` | The options of [`client.observe()`](#clientobserve). |
 | `UserOptions` | `{ keyPrefix? }` | The options of [`client.admin.userAdd()`](#clientadminuseradd). |
 | `PipelineOptions` | `{ raiseOnError? }` | The options of [`client.pipeline()`](#clientpipeline). |

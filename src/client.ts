@@ -22,6 +22,7 @@ import {
   type Duration,
   type Event,
   type Info,
+  type Position,
   type ReloadResult,
   type ScriptList,
   type SlowCommand,
@@ -84,6 +85,21 @@ function pattern(match: Match | string | null | undefined, pattern: string | nul
   if (match == null || pattern == null) throw new RangeError("match and pattern go together");
   if (!MATCHES.includes(match)) throw new RangeError(`invalid match ${JSON.stringify(match)}: one of ${MATCHES.join(", ")}`);
   return ` ${match} ${word(pattern, "pattern")}`;
+}
+
+function observeCommand(match: Match, keys: string, { on = null, resume = null }: ObserveOptions): string {
+  let command = `observe${pattern(match, keys)}`;
+  if (on !== null) {
+    const kinds = typeof on === "string" ? [on] : on;
+    for (const kind of kinds) {
+      if (!EVENT_TYPES.includes(kind)) {
+        throw new RangeError(`invalid event type ${JSON.stringify(kind)}: one of ${EVENT_TYPES.join(", ")}`);
+      }
+    }
+    command += ` on ${kinds.join(" ")}`;
+  }
+  if (resume !== null) command += ` from ${word(resume.historyId, "historyId")} ${resume.seq}`;
+  return command;
 }
 
 function limit(limit: number | null | undefined): string {
@@ -747,9 +763,13 @@ class Connection {
 
 // --- observer ------------------------------------------------------------------------------------
 
+const EVENT_START = Buffer.from('{"event"');
+
 export interface ObserveOptions {
-  /** Receive only the writes (`"set"`) or only the deletions (`"del"`); null for both. */
-  on?: EventType | null;
+  /** What to receive, one or several of `"set"`, `"del"` and `"expire"`; null for the writes and the deletions. */
+  on?: EventType | readonly EventType[] | null;
+  /** The `position` of an earlier observer, to also receive the changes made since. The last one it gave comes again. */
+  resume?: Position | null;
   /** Give the stored text exactly, without JSON decoding. */
   raw?: boolean;
 }
@@ -761,13 +781,18 @@ export interface ObserveOptions {
  * loop closes the connection, as do `close()` and `using`.
  *
  * A lost connection rejects with ConnectionError (TimeoutError if the server went silent) and ends
- * the observer. It never reconnects by itself, as the changes made meanwhile would be missed without
- * notice: observe again, then read the keys again. The server also closes the connection after a
- * `restore`, when the user is deleted or changes password, and when the events are read too slowly.
+ * the observer. It never reconnects by itself: observe again with `resume: observer.position` to get
+ * the changes made meanwhile or, if the server no longer has them, observe then read the keys again.
+ * The server also closes the connection after a `restore`, when the user is deleted or changes password, and when the events are read too slowly.
  */
 export class Observer implements AsyncIterableIterator<Event> {
   readonly #socket: net.Socket;
   readonly #events: AsyncGenerator<Event, undefined>;
+  readonly #raw: boolean;
+  #ahead: { event: Event; seq: number }[] = []; // received and not given yet, with the number to resume from once given
+  #requests: ((reply: Reply) => void)[] = []; // of the observe() that wait for their reply, oldest first
+  #reading: Promise<void> | null = null; // the read in progress, shared by next() and observe()
+  #position: Position | null = null;
   #lines: Buffer[] = []; // received and not read yet, last first
   #partial: Buffer[] = []; // the start of the next line
   #wake: (() => void) | null = null;
@@ -776,7 +801,8 @@ export class Observer implements AsyncIterableIterator<Event> {
   /** @internal Use `client.observe()`. */
   constructor(socket: net.Socket, raw: boolean) {
     this.#socket = socket;
-    this.#events = this.#iterate(raw);
+    this.#raw = raw;
+    this.#events = this.#iterate();
     // Paused mode: what is not read stays in the socket, so a slow loop does not fill the memory
     socket.removeAllListeners("data");
     socket.on("readable", () => this.#wake?.());
@@ -784,16 +810,62 @@ export class Observer implements AsyncIterableIterator<Event> {
   }
 
   /** @internal Send the command and wait for the server's agreement. */
-  async _start(command: string, timeout: number | null): Promise<void> {
+  async _start(command: string, timeout: number | null, resume: Position | null): Promise<void> {
     try {
       this.#socket.write(buildFrame([command]));
       const reply = parseReplies(await this.#readLine(timeout), 1)?.[0];
       if (!reply) throw new errors.ProtocolError("incomplete reply to observe");
       if (reply.code !== 0) throw makeError(reply, command);
+      const { historyId, nextSeq } = reply.response as { historyId?: string; nextSeq: number };
+      if (historyId !== undefined) this.#position = resume ?? { historyId, seq: nextSeq }; // an older server gives none
     } catch (err) {
       this.close();
       throw err;
     }
+  }
+
+  /**
+   * Where to `resume` from after a lost connection: the last change given by the iteration. It stays
+   * readable once the observer is closed. null if the server is too old to resume.
+   */
+  get position(): Position | null {
+    return this.#position;
+  }
+
+  /**
+   * Also follow the keys matching `keys`, on the same connection (64 patterns at most). It may be
+   * called while the loop waits for a change.
+   *
+   * A change that several patterns select is received once. The options and the errors are those of
+   * `client.observe()`. A refusal by the server leaves the observer as it was. To resume an observer
+   * of several patterns, give its `position` to each of them.
+   *
+   * @throws PayloadTooLargeError The observer already has 64 patterns.
+   * @throws ConnectionError The observer is closed, or the server is too old and closed the connection.
+   */
+  async observe(match: Match, keys: string, options: Omit<ObserveOptions, "raw"> = {}): Promise<void> {
+    const command = observeCommand(match, keys, options);
+    if (this.#closed) throw new errors.ConnectionError("the observer is closed");
+    let refused: Reply | null = null;
+    let answered = false;
+    this.#requests.push((reply) => {
+      answered = true;
+      if (reply.code !== 0) refused = reply;
+      else if (options.resume && this.#position) {
+        // The changes of the new pattern go back to `resume`: until they come, a cut must not lose them
+        const first = options.resume.seq;
+        this.#ahead = this.#ahead.map(({ event, seq }) => ({ event, seq: Math.min(seq, first) }));
+        this.#position = { historyId: this.#position.historyId, seq: Math.min(this.#position.seq, first) };
+      }
+    });
+    this.#socket.write(buildFrame([command]));
+    try {
+      while (!answered) await this.#read();
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+    if (refused) throw makeError(refused, command);
   }
 
   /** Wait for the next change. `done` is true once the observer is closed. */
@@ -821,17 +893,41 @@ export class Observer implements AsyncIterableIterator<Event> {
     this.close();
   }
 
-  async *#iterate(raw: boolean): AsyncGenerator<Event, undefined> {
+  async *#iterate(): AsyncGenerator<Event, undefined> {
     try {
       while (!this.#closed) {
-        const line = await this.#readLine(OBSERVE_TIMEOUT);
-        if (line.length) yield parseEvent(line, raw); // an empty line is a heartbeat
+        const next = this.#ahead.shift();
+        if (!next) {
+          await this.#read();
+          continue;
+        }
+        if (this.#position) this.#position = { historyId: this.#position.historyId, seq: next.seq };
+        yield next.event;
       }
     } catch (err) {
       if (!this.#closed) throw err;
     } finally {
       this.close();
     }
+  }
+
+  /** Receive one line: an event to give, the reply to an observe(), or a heartbeat. */
+  #read(): Promise<void> {
+    this.#reading ??= this.#receive().finally(() => (this.#reading = null));
+    return this.#reading;
+  }
+
+  async #receive(): Promise<void> {
+    const line = await this.#readLine(OBSERVE_TIMEOUT);
+    if (!line.length) return; // a heartbeat
+    if (this.#requests.length && !line.subarray(0, 8).equals(EVENT_START)) {
+      const reply = parseReplies(line, 1)?.[0];
+      if (!reply) throw new errors.ProtocolError("incomplete reply to observe");
+      this.#requests.shift()!(reply);
+      return;
+    }
+    const event = parseEvent(line, this.#raw);
+    this.#ahead.push({ event, seq: event.seq });
   }
 
   async #readLine(timeout: number | null): Promise<Buffer> {
@@ -1002,20 +1098,17 @@ export class Client extends Commands {
    * closing it does not close the observer. Every change made after the promise resolves is received.
    *
    * @throws InvalidRegexError The server refused the regex, or does not know this `match`.
+   * @throws HistoryLostError The server no longer has every change since `resume`: observe without
+   * it, then read the keys again.
+   * @throws InvalidModeError `on` is empty, or the server is too old for `"expire"`, several events or `resume`.
    * @throws UnknownCommandError The server is too old for `observe`.
    */
-  async observe(match: Match, keys: string, { on = null, raw = false }: ObserveOptions = {}): Promise<Observer> {
-    let command = `observe${pattern(match, keys)}`;
-    if (on !== null) {
-      if (!EVENT_TYPES.includes(on)) {
-        throw new RangeError(`invalid event type ${JSON.stringify(on)}: one of ${EVENT_TYPES.join(", ")}`);
-      }
-      command += ` on ${on}`;
-    }
+  async observe(match: Match, keys: string, options: ObserveOptions = {}): Promise<Observer> {
+    const command = observeCommand(match, keys, options);
     if (this.#closed) throw new errors.ConnectionError("the client is closed");
     const [conn] = await this.#dial();
-    const observer = new Observer(conn.socket, raw);
-    await observer._start(command, this.#timeout);
+    const observer = new Observer(conn.socket, options.raw ?? false);
+    await observer._start(command, this.#timeout, options.resume ?? null);
     return observer;
   }
 
