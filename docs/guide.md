@@ -239,6 +239,7 @@ A key present from the first page to the last is returned exactly once. With `PR
 
 - JavaScript objects always list keys made only of digits (`"42"`) first, in numeric order, so the last key of a `getBy` page is then not the right one. Page such keys with `keys`, which gives an array in the server's order.
 - `after` needs a ZestDB server that has the `delif` command: an older one ignores it in `getBy` and would answer the first page forever.
+- A reply holds 64 MiB at most. A larger `keys` or `getBy` rejects with `PayloadTooLargeError`: read a large database this way.
 
 ## Following changes
 
@@ -309,6 +310,7 @@ await p.execute();        // [null, 2, 2, false]
 - `execute()` resolves one result per command, converted as the client would. The queue is then empty.
 - By default `execute()` rejects with the first error, with every result in its `.results` property. With `client.pipeline({ raiseOnError: false })`, failed commands appear in the list as errors instead.
 - `pipeline.length` is the number of queued commands, and `pipeline.reset()` empties the queue. With `using p = client.pipeline()` (Node.js 24), a queue left unexecuted at the end of the block is discarded: nothing is sent.
+- The commands that follow 64 MiB of replies are not run, and fail with `PayloadTooLargeError`. Split a pipeline that reads that much.
 
 ## Transactions
 

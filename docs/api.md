@@ -261,6 +261,10 @@ Resolve the live keys, sorted, or the keys matching `pattern`. Values are not re
 - `limit`: Return only the `limit` smallest keys.
 - `after`: Return only the keys that sort after this one: the last key of the previous page.
 
+**Rejects with**
+
+- `PayloadTooLargeError`: The reply would exceed 64 MiB: read it [page by page](guide.md#reading-page-by-page), with `limit` and `after`.
+
 #### `client.getBy()`
 
 ```ts
@@ -275,6 +279,10 @@ Resolve the entries whose key matches `pattern`, as an object from key to value,
 - `pattern`: The pattern, without whitespace.
 - `limit`: Return only the entries of the `limit` smallest keys.
 - `after`: Return only the keys that sort after this one: the last key of the previous page.
+
+**Rejects with**
+
+- `PayloadTooLargeError`: The reply would exceed 64 MiB: read it [page by page](guide.md#reading-page-by-page), with `limit` and `after`.
 
 #### `client.jget()`
 
@@ -592,7 +600,7 @@ Each argument is sent as a string; a non-string argument is converted to JSON fi
 
 The admin commands, reached as `client.admin`; they share the client's connection.
 
-They need the admin role: a user without it gets PermissionDeniedError on the first call.
+They need the admin role: a user without it gets PermissionDeniedError on the first call. If the server cannot write its `config.yaml`, the `user...` commands change nothing and reject with WriteFailedError.
 
 #### `client.admin.userAdd()`
 
@@ -604,7 +612,7 @@ Create a user.
 
 **Arguments**
 
-- `name`: 1 to 64 characters, without `.`, whitespace, quote or backslash.
+- `name`: 1 to 64 printable ASCII characters, without `.`, space, quote or backslash.
 - `password`: The password. It travels in the command: without TLS, this warns.
 - `role`: The user's role; `Role.WRITE` by default.
 - `keyPrefix`: Limit the user to the keys that start with it, such as `app1:`; `null` for every key.
@@ -803,6 +811,7 @@ Change a configuration parameter at once; the server also writes it to `config.y
 - `UnknownConfigParamError`: The parameter does not exist.
 - `InvalidConfigValueError`: The value is invalid or out of range.
 - `ConfigNotReloadableError`: The parameter only changes in `config.yaml`, after a restart.
+- `WriteFailedError`: `config.yaml` could not be written: the change only lasts until the next restart.
 
 #### `client.admin.reload()`
 
@@ -815,6 +824,7 @@ Reload the configuration from `config.yaml`.
 **Rejects with**
 
 - `ReloadFailedError`: The file could not be read; the current configuration is kept.
+- `ConfigNotReloadableError`: It changes a setting that needs a restart; the current configuration is kept.
 
 #### `client.admin.flush()`
 
@@ -896,7 +906,7 @@ Each result is converted as the matching Client method converts it. The queue is
 **Rejects with**
 
 - `ZestError`: With `raiseOnError`, the first failed command's error; its `results` property holds every result, failed commands as errors.
-- `PayloadTooLargeError`: The frame would exceed 64 MiB; nothing is sent.
+- `PayloadTooLargeError`: The frame would exceed 64 MiB; nothing is sent. It is also the error of the commands that follow 64 MiB of replies: the server does not run them.
 - `ConnectionError`: The connection failed; the commands are not replayed.
 
 #### `pipeline.reset()`
@@ -1087,9 +1097,11 @@ Parameters `client.admin.setConfig()` can change at runtime; values are the serv
 | `ARCHIVE_CREATION_DELAY` | `"ArchiveCreationDelay"` |
 | `AUTO_ARCHIVE_SAVING` | `"AutoArchiveSaving"` |
 
+`setConfig()` also takes `"CacheMemory"` and `"IndexMemory"`, in bytes, which are not here.
+
 ### `ReturnCode`
 
-Every server return code, named after `ResultType::Code`; each non-zero code has its error class.
+The server return codes this client knows, named after `ResultType::Code`; each non-zero one has its error class.
 
 Members are named after the server's codes (`SUCCESS: 0`, `KEY_NOT_FOUND: 200`, ...); see the [errors table](#server-return-codes) for every code.
 
@@ -1133,7 +1145,7 @@ The database summary resolved by `client.info()`.
 
 - `keys`: Number of keys, counting expired ones until the next compaction drops them.
 - `diskBytes`: Size of every file of the database folder.
-- `cacheHitRatio`: Share of reads served from the cache since startup; `null` before the first read.
+- `cacheHitRatio`: Share of `get` and `getBy` without a cache miss since startup, and only `get` records misses; `null` before the first read.
 - `lastArchive`: The latest archive, or `null`.
 - `replication`: The replication state, or `null` when replication is off.
 - `raw`: The server's JSON reply, for fields this client does not expose yet.
@@ -1278,19 +1290,19 @@ Error
 | Code | Error | Family | Meaning |
 | ---: | --- | --- | --- |
 | 100 | `NoCommandError` | `RequestError` | The command is empty or only whitespace. |
-| 101 | `UnknownCommandError` | `RequestError` | The command name, or the `script` sub-command, does not exist. |
+| 101 | `UnknownCommandError` | `RequestError` | The command, or its sub-command, does not exist. |
 | 102 | `MissingKeyError` | `RequestError` | The command needs a key. |
 | 103 | `MissingValueError` | `RequestError` | The command needs a value, or `script load` needs the code. |
 | 104 | `MissingPatternError` | `RequestError` | A mode was given without a pattern. |
 | 105 | `MissingArgumentsError` | `RequestError` | Not enough arguments. |
-| 106 | `InvalidModeError` | `RequestError` | The `delby` mode is not one of `Match`, or what `observe` should report is not `set` or `del`. |
-| 107 | `InvalidRegexError` | `RequestError` | Invalid mode, or a regex that is invalid, too complex or uses back-references. |
+| 106 | `InvalidModeError` | `RequestError` | `deleteBy()` with an invalid mode, or a regex that is invalid, too complex or uses back-references. Also `observe` when what it should report is not `set` or `del`. |
+| 107 | `InvalidRegexError` | `RequestError` | Invalid mode, or a regex that is invalid, too complex, too slow or uses back-references. |
 | 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. |
 | 109 | `InvalidTtlError` | `RequestError` | The TTL is not a positive integer. |
 | 110 | `MalformedBatchError` | `RequestError` | A command length in the request frame does not match its content. |
-| 111 | `PayloadTooLargeError` | `RequestError` | The request exceeds 64 MiB (1 MiB before authentication). |
+| 111 | `PayloadTooLargeError` | `RequestError` | The request exceeds 64 MiB (1 MiB before authentication), or its reply would: read `keys()` and `getBy()` [page by page](guide.md#reading-page-by-page). In a pipeline, the commands that follow 64 MiB of replies are not run, and get it too. |
 | 112 | `InvalidIncrementError` | `RequestError` | The `incr` / `decr` increment is not an integer. |
-| 113 | `InvalidValueFormatError` | `RequestError` | A value is not between double quotes, or something follows it. |
+| 113 | `InvalidValueFormatError` | `RequestError` | A value is not between double quotes, something follows it, or the command has too many words. |
 | 114 | `InvalidPointerError` | `RequestError` | `jget`, `jset` or `jdel` with an invalid JSON Pointer, or `jdel` on the whole document. |
 | 200 | `KeyNotFoundError` | `DataError` | The key does not exist, was deleted or has expired. |
 | 201 | `InvalidKeyError` | `DataError` | The key is longer than `MaxKeySize`. |
@@ -1313,8 +1325,8 @@ Error
 | 304 | `RateLimitedError` | `AccessError` | The user's rate or bandwidth limit is exceeded; the command was not run. Retry later. |
 | 305 | `UserExistsError` | `AccessError` | `user add`: a user of that name already exists. |
 | 306 | `UserNotFoundError` | `AccessError` | No user of that name. |
-| 307 | `InvalidUserNameError` | `AccessError` | The user name is empty, too long, or holds a `.`, whitespace, a quote or a backslash. |
-| 308 | `InvalidRoleError` | `AccessError` | The role is not `read`, `write`, `admin` or `replica`. |
+| 307 | `InvalidUserNameError` | `AccessError` | The user name is empty, too long, or holds a `.`, whitespace, a quote, a backslash or a non-ASCII character. |
+| 308 | `InvalidRoleError` | `AccessError` | The role is not `read`, `write`, `admin` or `replica`, or one of the last two for a user with a key prefix. |
 | 309 | `LastAdminError` | `AccessError` | The change would leave no admin. |
 | 310 | `ReplicaNotAllowedError` | `AccessError` | `replicate`: the replica's address is not in `allowedReplicas`. |
 | 311 | `NotPrimaryError` | `AccessError` | `replicate`: this instance is itself a replica. |
@@ -1326,10 +1338,11 @@ Error
 | 403 | `ReloadFailedError` | `ConfigError` | `config.yaml` could not be read; the current configuration is kept. |
 | 500 | `InternalError` | `ServerError` | The command raised an unexpected exception on the server. |
 | 501 | `ReadFailedError` | `ServerError` | The value could not be read, failed its checksum, or could not be decompressed. |
-| 502 | `WriteFailedError` | `ServerError` | The value, or a script file, could not be written. |
+| 502 | `WriteFailedError` | `ServerError` | The value, a script file or `config.yaml` could not be written. |
 | 503 | `WalWriteFailedError` | `ServerError` | The write was applied but could not be logged in the WAL. |
 | 504 | `ArchiveFailedError` | `ServerError` | `save` could not create the archive, or an archive or restore is in progress. |
 | 505 | `RestoreFailedError` | `ServerError` | `restore` failed; the database keeps its previous data. |
+| 506 | `ServerError` | `ServerError` | The key is new and the server has reached its `IndexMemory`. The existing keys can still be changed and deleted. |
 | 600 | `ScriptError` | `ScriptingError` | A script failed to load or raised an error; `message` holds the Lua error. |
 | 601 | `ScriptNotFoundError` | `ScriptingError` | No script of that name. |
 | 602 | `FunctionNotFoundError` | `ScriptingError` | `call`: no registered function of that name. |

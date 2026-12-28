@@ -606,12 +606,18 @@ export class AdminCommands<P = never> {
   /**
    * Change a configuration parameter at once; the server also writes it to `config.yaml`. A boolean
    * is sent as `true` / `false`, anything else with `String()`; no whitespace.
+   *
+   * @throws WriteFailedError `config.yaml` could not be written: the change only lasts until the next restart.
    */
   setConfig(param: ConfigParam | string, value: string | number | boolean): Out<P, null> {
     return this.#run(() => `scfg ${word(String(param), "param")} ${word(String(value), "value")}`, none);
   }
 
-  /** Reload the configuration from `config.yaml`. */
+  /**
+   * Reload the configuration from `config.yaml`.
+   *
+   * @throws ConfigNotReloadableError It changes a setting that needs a restart; the current configuration is kept.
+   */
   reload(): Out<P, null> {
     return this.#run(() => "reload", none);
   }
@@ -641,7 +647,8 @@ export class AdminCommands<P = never> {
 
 /**
  * The admin commands, reached as `client.admin`; they share the client's connection. They need the
- * admin role: a user without it gets PermissionDeniedError on the first call.
+ * admin role: a user without it gets PermissionDeniedError on the first call. If the server cannot
+ * write its `config.yaml`, the `user...` commands change nothing and reject with WriteFailedError.
  */
 export class Admin extends AdminCommands {}
 
@@ -1181,7 +1188,8 @@ export class Pipeline extends Commands<Pipeline> {
    *
    * @throws ZestError With `raiseOnError`, the first failed command's error; its `results` holds
    *   every result, failed commands as errors.
-   * @throws PayloadTooLargeError The frame would exceed 64 MiB; nothing is sent.
+   * @throws PayloadTooLargeError The frame would exceed 64 MiB; nothing is sent. It is also the error of
+   *   the commands that follow 64 MiB of replies: the server does not run them.
    * @throws ConnectionError The connection failed; the commands are not replayed.
    */
   async execute(): Promise<unknown[]> {

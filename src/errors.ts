@@ -82,7 +82,7 @@ export class ServerError extends ZestError {}
 export class ScriptingError extends ZestError {}
 /** 100: the command is empty or only whitespace. */
 export class NoCommandError extends RequestError {}
-/** 101: the command name, or the `script` sub-command, does not exist. */
+/** 101: the command, or its sub-command, does not exist. */
 export class UnknownCommandError extends RequestError {}
 /** 102: the command needs a key. */
 export class MissingKeyError extends RequestError {}
@@ -92,9 +92,12 @@ export class MissingValueError extends RequestError {}
 export class MissingPatternError extends RequestError {}
 /** 105: not enough arguments. */
 export class MissingArgumentsError extends RequestError {}
-/** 106: the `delby` mode is not one of `Match`, or what `observe` should report is not `set` or `del`. */
+/**
+ * 106: `delby` with an invalid mode, or a regex that is invalid, too complex or uses back-references.
+ * Also `observe` when what it should report is not `set` or `del`.
+ */
 export class InvalidModeError extends RequestError {}
-/** 107: invalid mode, or a regex that is invalid, too complex or uses back-references. */
+/** 107: invalid mode, or a regex that is invalid, too complex, too slow or uses back-references. */
 export class InvalidRegexError extends RequestError {}
 /** 108: `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. */
 export class InvalidLimitError extends RequestError {}
@@ -102,11 +105,17 @@ export class InvalidLimitError extends RequestError {}
 export class InvalidTtlError extends RequestError {}
 /** 110: a command length in the request frame does not match its content. */
 export class MalformedBatchError extends RequestError {}
-/** 111: the request exceeds 64 MiB (1 MiB before authentication). */
+/**
+ * 111: the request exceeds 64 MiB (1 MiB before authentication), or its reply would.
+ *
+ * The client throws it before sending a request that is too large; the server would close the connection.
+ * For a reply, read `keys()` and `getBy()` page by page. In a pipeline, the commands that follow 64 MiB
+ * of replies are not run, and get it too.
+ */
 export class PayloadTooLargeError extends RequestError {}
 /** 112: the `incr` / `decr` increment is not an integer. */
 export class InvalidIncrementError extends RequestError {}
-/** 113: a value is not between double quotes, or something follows it. */
+/** 113: a value is not between double quotes, something follows it, or the command has too many words. */
 export class InvalidValueFormatError extends RequestError {}
 /** 114: `jget`, `jset` or `jdel` with an invalid JSON Pointer, or `jdel` on the whole document. */
 export class InvalidPointerError extends RequestError {}
@@ -157,9 +166,9 @@ export class RateLimitedError extends AccessError {}
 export class UserExistsError extends AccessError {}
 /** 306: no user of that name. */
 export class UserNotFoundError extends AccessError {}
-/** 307: the user name is empty, too long, or holds a `.`, whitespace, a quote or a backslash. */
+/** 307: the user name is empty, too long, or holds a `.`, whitespace, a quote, a backslash or a non-ASCII character. */
 export class InvalidUserNameError extends AccessError {}
-/** 308: the role is not `read`, `write`, `admin` or `replica`. */
+/** 308: the role is not `read`, `write`, `admin` or `replica`, or one of the last two for a user with a key prefix. */
 export class InvalidRoleError extends AccessError {}
 /** 309: the change would leave no admin. */
 export class LastAdminError extends AccessError {}
@@ -183,7 +192,7 @@ export class ReloadFailedError extends ConfigError {}
 export class InternalError extends ServerError {}
 /** 501: the value could not be read, failed its checksum, or could not be decompressed. */
 export class ReadFailedError extends ServerError {}
-/** 502: the value, or a script file, could not be written. */
+/** 502: the value, a script file or `config.yaml` could not be written. */
 export class WriteFailedError extends ServerError {}
 /** 503: the write was applied but could not be logged in the WAL. */
 export class WalWriteFailedError extends ServerError {}

@@ -87,7 +87,10 @@ export const ReplicationRole = {
 } as const;
 export type ReplicationRole = ValueOf<typeof ReplicationRole>;
 
-/** Parameters `client.admin.setConfig()` can change at runtime; values are the server's names. */
+/**
+ * Parameters `client.admin.setConfig()` can change at runtime; values are the server's names. It also
+ * takes `"CacheMemory"` and `"IndexMemory"`, in bytes, which are not here.
+ */
 export const ConfigParam = {
   SEG_SIZE: "SegSize",
   MAX_KEY_SIZE: "MaxKeySize",
@@ -104,7 +107,7 @@ export const ConfigParam = {
 } as const;
 export type ConfigParam = ValueOf<typeof ConfigParam>;
 
-/** Every server return code, named after `ResultType::Code`; each non-zero code has its error class. */
+/** The server return codes this client knows, named after `ResultType::Code`; each non-zero one has its error class. */
 export const ReturnCode = {
   SUCCESS: 0,
   NO_COMMAND: 100,
@@ -234,7 +237,7 @@ export interface Info {
   readonly keys: number;
   /** Size of every file of the database folder. */
   readonly diskBytes: number;
-  /** Share of reads served from the cache since startup; null before the first read. */
+  /** Share of `get` and `getBy` without a cache miss since startup, and only `get` records misses; null before the first read. */
   readonly cacheHitRatio: number | null;
   /** The latest archive, or null. */
   readonly lastArchive: Archive | null;
