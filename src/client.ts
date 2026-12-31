@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import * as tls from "node:tls";
 import * as errors from "./errors.ts";
-import { buildFrame, decodeValue, encodeJson, encodeValue, parseEvent, parseReplies, parseResults, quote, token } from "./protocol.ts";
+import { buildFrame, decodeRow, decodeValue, encodeJson, encodeValue, parseEvent, parseReplies, parseResults, quote, token } from "./protocol.ts";
 import {
   DEFAULT_PORT,
   DEFAULT_TIMEOUT,
@@ -111,14 +111,18 @@ function prefixWord(prefix: string | null | undefined): string {
 }
 
 function page(options: PageOptions): string {
-  return limit(options.limit) + (options.after == null ? "" : ` after ${word(options.after, "after")}`);
+  const { between, after } = options;
+  let text = between == null ? "" : ` between ${word(between[0], "between")} ${word(between[1], "between")}`;
+  text += limit(options.limit);
+  if (after != null) text += ` after ${word(after, "after")}`;
+  return options.reverse ? `${text} rev` : text;
 }
 
 function expectedText(expected: unknown): string {
-  if (typeof expected !== "string") {
-    throw new TypeError("expected must be a string: the server compares the stored text byte for byte");
+  if (typeof expected !== "string" && !(expected instanceof Uint8Array)) {
+    throw new TypeError("expected must be a string or a Uint8Array: the server compares the stored text byte for byte");
   }
-  return quote(expected);
+  return quote(encodeValue(expected));
 }
 
 function amount(amount: unknown): string {
@@ -138,6 +142,11 @@ function scriptName(name: unknown): string {
 function value(reply: Reply): Value {
   const response = reply.response;
   return (typeof response === "string" ? decodeValue(response) : response) as Value;
+}
+
+/** The value of the reply, or the default for the codes that the command accepts. */
+function valueOr({ default: fallback = null, raw = false }: GetOptions): Convert<Value> {
+  return (r) => (r.code !== 0 ? fallback : raw && !Buffer.isBuffer(r.response) ? r.rawResponse : value(r));
 }
 
 // shortcut: integers beyond Number.MAX_SAFE_INTEGER lose precision; return bigint if counters get that large
@@ -166,7 +175,7 @@ function dict(reply: Reply): Record<string, any> {
 function entries(reply: Reply): Record<string, Value> {
   const out: Record<string, Value> = {};
   for (const item of list(reply)) {
-    for (const [key, v] of Object.entries(item)) out[key] = (typeof v === "string" ? decodeValue(v) : v) as Value;
+    for (const [key, v] of Object.entries(item)) out[key] = decodeRow(v as string | { base64: string });
   }
   return out;
 }
@@ -213,8 +222,12 @@ export interface UserOptions {
 }
 
 export interface PageOptions extends LimitOptions {
-  /** Return only the keys that sort after this one: the last key of the previous page. */
+  /** Return only the keys that sort after this one, or before it with `reverse`: the last key of the previous page. */
   after?: string | null;
+  /** Return only the keys from the first one to the second one, both included. */
+  between?: readonly [string, string] | null;
+  /** Return the last keys first; with `limit`, the `limit` largest ones. */
+  reverse?: boolean;
 }
 
 /**
@@ -231,15 +244,10 @@ export abstract class Commands<P = never> {
    * Return the value of `key`.
    *
    * Stored text that is valid JSON comes back decoded (`"42"` gives 42, an object gives an object);
-   * any other text comes back as a string.
+   * any other text comes back as a string, and a value that is not UTF-8 as a Buffer.
    */
   get(key: string, options: GetOptions = {}): Out<P, Value> {
-    const { default: fallback = null, raw = false } = options;
-    return this._run(
-      () => `get ${word(key, "key")}`,
-      (r) => (r.code === 200 ? fallback : raw ? r.rawResponse : value(r)),
-      [200],
-    );
+    return this._run(() => `get ${word(key, "key")}`, valueOr(options), [200]);
   }
 
   /** Return true if `key` exists and has not expired. */
@@ -254,7 +262,7 @@ export abstract class Commands<P = never> {
    * Return true if the stored text of `key` equals `expected`, byte for byte. With `null`, return true
    * if the key does not exist. Changes nothing.
    */
-  check(key: string, expected: string | null): Out<P, boolean> {
+  check(key: string, expected: string | Uint8Array | null): Out<P, boolean> {
     return this._run(
       () => `check ${word(key, "key")} ${expected === null ? "absent" : expectedText(expected)}`,
       found,
@@ -281,9 +289,12 @@ export abstract class Commands<P = never> {
     return this._run(() => `keys${pattern(match, pattern_, true)}${page(options)}`, list);
   }
 
-  /** Return the entries whose key matches `pattern`, values decoded like `get()`. `limit` keeps only the smallest keys. */
-  getBy(match: Match | string, pattern_: string, options: PageOptions = {}): Out<P, Record<string, Value>> {
-    return this._run(() => `getby${pattern(match, pattern_)}${page(options)}`, entries);
+  /**
+   * Return the entries whose key matches `pattern`, values decoded like `get()`. `limit` keeps only the
+   * smallest keys. With `null` for `match` and `pattern`, give one of the options.
+   */
+  getBy(match?: Match | string | null, pattern_?: string | null, options: PageOptions = {}): Out<P, Record<string, Value>> {
+    return this._run(() => `getby${pattern(match, pattern_, true)}${page(options)}`, entries);
   }
 
   /**
@@ -295,11 +306,21 @@ export abstract class Commands<P = never> {
    * @throws NotJsonError The value of `key` is not JSON.
    */
   jget(key: string, pointer: string, options: GetOptions = {}): Out<P, Value> {
-    const { default: fallback = null, raw = false } = options;
+    return this._run(() => `jget ${word(key, "key")} ${quote(pointer)}`, valueOr(options), [200, 213]);
+  }
+
+  /**
+   * Return the entries whose JSON holds `value` at `pointer`, sorted by key, without reading the others.
+   * The server needs an index: an entry of its `JsonIndexes` with this `prefix` and this `pointer`.
+   *
+   * `value` is a string, a number, a boolean or null. Like in `jset()`, `"42"` is a text.
+   *
+   * @throws IndexNotFoundError The server has no such index.
+   */
+  jfind(prefix: string, pointer: string, value: Value, options: PageOptions = {}): Out<P, Record<string, Value>> {
     return this._run(
-      () => `jget ${word(key, "key")} ${quote(pointer)}`,
-      (r) => (r.code !== 0 ? fallback : raw ? r.rawResponse : value(r)),
-      [200, 213],
+      () => `jfind ${word(prefix, "prefix")} ${quote(pointer)} ${quote(encodeJson(value))}${page(options)}`,
+      entries,
     );
   }
 
@@ -316,11 +337,10 @@ export abstract class Commands<P = never> {
   // Writes
 
   /**
-   * Store `value` under `key`, replacing any previous value and TTL. A string is stored as is; any
-   * other value as JSON.
+   * Store `value` under `key`, replacing any previous value and TTL. A string is stored as is, and a
+   * Uint8Array too; any other value as JSON.
    *
    * @throws RangeError Both `ttl` and `expireAt` are given.
-   * @throws EmptyValueError `value` is the empty string.
    */
   set(key: string, value: Value, options: SetOptions = {}): Out<P, null> {
     const { ttl = null, expireAt = null } = options;
@@ -351,7 +371,7 @@ export abstract class Commands<P = never> {
    * Replace the value of `key` with `newValue` only if the stored text equals `expected`, byte for
    * byte. The TTL is kept. Return true if the value was replaced.
    */
-  cas(key: string, expected: string, newValue: Value): Out<P, boolean> {
+  cas(key: string, expected: string | Uint8Array, newValue: Value): Out<P, boolean> {
     return this._run(
       () => `cas ${word(key, "key")} ${expectedText(expected)} ${quote(encodeValue(newValue))}`,
       found,
@@ -384,32 +404,47 @@ export abstract class Commands<P = never> {
    * Delete `key` only if the stored text equals `expected`, byte for byte. Return true if it was
    * deleted, false if the value differed or the key did not exist.
    */
-  deleteIf(key: string, expected: string): Out<P, boolean> {
+  deleteIf(key: string, expected: string | Uint8Array): Out<P, boolean> {
     return this._run(() => `delif ${word(key, "key")} ${expectedText(expected)}`, found, [200, 208]);
   }
 
   /** Delete `key` and return the value it had, decoded like `get()`: only one client gets it. */
   getdel(key: string, options: GetOptions = {}): Out<P, Value> {
-    const { default: fallback = null, raw = false } = options;
+    return this._run(() => `getdel ${word(key, "key")}`, valueOr(options), [200]);
+  }
+
+  /**
+   * Return the value of `key`, decoded like `get()`, and make it expire after `duration` seconds: a
+   * session that lasts as long as it is used. Needs the write role.
+   */
+  getex(key: string, duration: Duration, options: GetOptions = {}): Out<P, Value> {
+    return this._run(() => `getex ${word(key, "key")} ${seconds(duration)}`, valueOr(options), [200]);
+  }
+
+  /**
+   * Delete the first key matching `pattern`, or up to `limit` of them, and return their entries: two
+   * clients never get the same key. An empty object means that no key is left. The entries are lost if the
+   * reply never arrives. With `null` for `match` and `pattern`, give one of the options.
+   *
+   * @throws ReadFailedError A value is damaged on the server's disk: nothing was deleted, and `response` holds its key.
+   * @throws ScriptingError An `after` trigger failed: the keys are deleted, and `response` holds their entries.
+   */
+  take(match?: Match | string | null, pattern_?: string | null, options: PageOptions = {}): Out<P, Record<string, Value>> {
     return this._run(
-      () => `getdel ${word(key, "key")}`,
-      (r) => (r.code === 200 ? fallback : raw ? r.rawResponse : value(r)),
-      [200],
+      () => `take${pattern(match, pattern_, true)}${page({ ...options, limit: options.limit ?? 1 })}`,
+      entries,
     );
   }
 
   /**
    * Store `newValue` under `key` like `set()`, removing any TTL, and return the value it replaced,
-   * decoded like `get()`. `default` is returned when the key did not exist.
-   *
-   * @throws EmptyValueError `newValue` is the empty string.
+   * decoded like `get()`. `default` is returned when the key did not exist, or held an empty value.
    */
   getset(key: string, newValue: Value, options: GetOptions = {}): Out<P, Value> {
-    const { default: fallback = null, raw = false } = options;
+    const convert = valueOr(options);
     return this._run(
       () => `getset ${word(key, "key")} ${quote(encodeValue(newValue))}`,
-      // The server never stores an empty value: an empty response means there was none
-      (r) => (r.rawResponse === "" ? fallback : raw ? r.rawResponse : value(r)),
+      (r) => (r.rawResponse === "" ? (options.default ?? null) : convert(r)),
     );
   }
 
@@ -439,6 +474,18 @@ export abstract class Commands<P = never> {
    */
   jdel(key: string, pointer: string): Out<P, boolean> {
     return this._run(() => `jdel ${word(key, "key")} ${quote(pointer)}`, found, [200, 213]);
+  }
+
+  /**
+   * Atomically add `amount` to an integer of the JSON value of `key` and return the result. A missing
+   * field counts as 0; the rest and the TTL are kept.
+   *
+   * @throws KeyNotFoundError The key does not exist.
+   * @throws PathNotFoundError The parent of that field does not exist.
+   * @throws NotAnIntegerError The field is not a 64-bit integer.
+   */
+  jincr(key: string, pointer: string, amount_: number | bigint = 1): Out<P, number> {
+    return this._run(() => `jincr ${word(key, "key")} ${quote(pointer)} ${amount(amount_)}`, int);
   }
 
   /** Make `key` expire after `seconds`. Return false if the key does not exist. */
@@ -1344,7 +1391,7 @@ export class Transaction {
    * Apply the transaction only if the stored text of `key` equals `expected`, byte for byte, or, with
    * `null`, if the key does not exist.
    */
-  check(key: string, expected: string | null): this {
+  check(key: string, expected: string | Uint8Array | null): this {
     this.#commands.check(key, expected);
     return this;
   }
@@ -1373,13 +1420,85 @@ export class Transaction {
     return this;
   }
 
+  /** Queue a `setnx()`. An existing key stops the transaction. */
+  setnx(key: string, value: Value, options: Pick<SetOptions, "ttl"> = {}): this {
+    this.#commands.setnx(key, value, options);
+    return this;
+  }
+
+  /** Queue a `cas()`. Another value stops the transaction. */
+  cas(key: string, expected: string | Uint8Array, newValue: Value): this {
+    this.#commands.cas(key, expected, newValue);
+    return this;
+  }
+
+  /** Queue a `deleteIf()`. A missing key or another value stops the transaction. */
+  deleteIf(key: string, expected: string | Uint8Array): this {
+    this.#commands.deleteIf(key, expected);
+    return this;
+  }
+
+  /** Queue an `incr()`. */
+  incr(key: string, amount: number | bigint = 1): this {
+    this.#commands.incr(key, amount);
+    return this;
+  }
+
+  /** Queue a `decr()`. */
+  decr(key: string, amount: number | bigint = 1): this {
+    this.#commands.decr(key, amount);
+    return this;
+  }
+
+  /** Queue a `jset()`. A missing key or parent stops the transaction. */
+  jset(key: string, pointer: string, newValue: Value): this {
+    this.#commands.jset(key, pointer, newValue);
+    return this;
+  }
+
+  /** Queue a `jdel()`. A missing key or part stops the transaction. */
+  jdel(key: string, pointer: string): this {
+    this.#commands.jdel(key, pointer);
+    return this;
+  }
+
+  /** Queue a `jincr()`. A missing key or parent stops the transaction. */
+  jincr(key: string, pointer: string, amount: number | bigint = 1): this {
+    this.#commands.jincr(key, pointer, amount);
+    return this;
+  }
+
+  /** Queue a `getex()`. A missing key does not stop the transaction. */
+  getex(key: string, duration: Duration, options: GetOptions = {}): this {
+    this.#commands.getex(key, duration, options);
+    return this;
+  }
+
+  /** Queue an `expire()`. A missing key does not stop the transaction. */
+  expire(key: string, duration: Duration): this {
+    this.#commands.expire(key, duration);
+    return this;
+  }
+
+  /** Queue an `expireat()`. A missing key does not stop the transaction. */
+  expireat(key: string, when: Timestamp): this {
+    this.#commands.expireat(key, when);
+    return this;
+  }
+
+  /** Queue a `persist()`. A missing key does not stop the transaction. */
+  persist(key: string): this {
+    this.#commands.persist(key);
+    return this;
+  }
+
   /**
    * Send the transaction and return one result per command, in order, once it is applied. Each one is
    * converted as the matching Client method converts it. The queue is emptied, even when an error is
    * thrown. If an `after` trigger of the server fails, its error is in the list: the transaction stays
    * applied.
    *
-   * @throws TransactionConflictError A `check` failed, and nothing was applied: read the values again and retry.
+   * @throws TransactionConflictError A `check`, `setnx`, `cas` or `deleteIf` failed, and nothing was applied: read the values again and retry.
    * @throws WalWriteFailedError The transaction was applied but may be lost if the server crashes.
    * @throws ZestError The server refused a command, the error's `command`, and nothing was applied.
    * @throws ConnectionError The connection failed: the transaction was applied entirely, or not at all.

@@ -14,9 +14,21 @@ export function token(username: string, password: string): string {
   return createHash("sha256").update(username + password).digest("hex");
 }
 
-/** A string is sent as is; anything else as JSON. */
+/** A string is sent as is, bytes too; anything else as JSON. */
 export function encodeValue(value: unknown): string {
+  if (value instanceof Uint8Array) {
+    // A command is a string: the bytes above 0x7F go through it as lone surrogates, see encodeCommand()
+    return Buffer.from(value).toString("latin1").replace(/[\x80-\xff]/g, (c) => String.fromCharCode(0xdc00 + c.charCodeAt(0)));
+  }
   return typeof value === "string" ? value : encodeJson(value);
+}
+
+/** The bytes of a command, with those that encodeValue() took from a Uint8Array. */
+function encodeCommand(command: string): Buffer {
+  const parts = command.split(/([\udc80-\udcff]+)/u);
+  if (parts.length === 1) return Buffer.from(command, "utf8");
+  // The odd parts are the lone surrogates; "latin1" keeps the low byte of each one
+  return Buffer.concat(parts.map((part, i) => Buffer.from(part, i % 2 ? "latin1" : "utf8")));
 }
 
 /** Any value as JSON, strings included. */
@@ -39,11 +51,17 @@ export function decodeValue(text: string): unknown {
   }
 }
 
+/** Decode a value of a row or of an event: a text, or `{"base64": ...}` if it is not UTF-8. */
+export function decodeRow(value: string | { base64: string }, raw = false): Value {
+  if (typeof value !== "string") return Buffer.from(value.base64, "base64");
+  return raw ? value : (decodeValue(value) as Value);
+}
+
 /** One request: a 4-byte length, then each command as a 4-byte length and its bytes. */
 export function buildFrame(commands: string[]): Buffer {
   const parts: Buffer[] = [Buffer.alloc(4)];
   for (const command of commands) {
-    const raw = Buffer.from(command, "utf8");
+    const raw = encodeCommand(command);
     const head = Buffer.alloc(4);
     head.writeUInt32BE(raw.length);
     parts.push(head, raw);
@@ -113,11 +131,11 @@ export function parseEvent(line: Buffer, raw: boolean): Event {
     (!isSet && obj?.event !== EventType.DELETE && obj?.event !== EventType.EXPIRE) ||
     typeof obj.key !== "string" ||
     typeof obj.seq !== "number" ||
-    (isSet && typeof obj.value !== "string")
+    (isSet && typeof obj.value !== "string" && typeof obj.value?.base64 !== "string")
   ) {
     throw new ProtocolError(`unexpected event: ${JSON.stringify(text.slice(0, 200))}`);
   }
-  const value = isSet ? (raw ? obj.value : (decodeValue(obj.value) as Value)) : null;
+  const value = isSet ? decodeRow(obj.value, raw) : null;
   return { type: obj.event, key: obj.key, value, seq: obj.seq };
 }
 
@@ -142,7 +160,9 @@ function objectEnd(text: string, start: number): number | null {
 
 function toReply(obj: Record<string, unknown>, source: string): Reply {
   const response = "response" in obj ? obj.response : "";
-  return new Reply(Number(obj.code), response, Number(obj.affectedRows ?? 0), rawResponse(response, source));
+  // A value that is not UTF-8
+  const decoded = obj.encoding === "base64" ? Buffer.from(response as string, "base64") : response;
+  return new Reply(Number(obj.code), decoded, Number(obj.affectedRows ?? 0), rawResponse(response, source));
 }
 
 function rawResponse(response: unknown, source: string): string {

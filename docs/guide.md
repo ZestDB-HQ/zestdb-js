@@ -93,7 +93,10 @@ await client.delete("user:1");              // true: the key existed
 - A string value is stored as is. Any other value (object, array, number, boolean, `null`) is stored as JSON.
 - On reading, stored text that is valid JSON comes back decoded, and any other text comes back as a string. So `set("n", "42")` then `get("n")` gives `42`, a number.
 - `get(key, { raw: true })` returns the stored text exactly, without decoding. Use it when the difference matters: a stored `"null"` otherwise reads as `null`, like a missing key.
-- An empty string is refused with `EmptyValueError`.
+- A `Uint8Array` (or a `Buffer`) is stored as is too. A value that is not UTF-8 comes back as a `Buffer`; bytes that are valid UTF-8 come back as a text.
+- A value may be empty.
+
+Bytes and empty values need a ZestDB server that has the `take` command. An older one refuses an empty value with `EmptyValueError`, and cannot give back a value that is not UTF-8.
 
 ## JSON fields
 
@@ -106,16 +109,36 @@ await client.jget("user:1", "/address/city");             // 'Paris'
 await client.jset("user:1", "/address/city", "Lyon");     // true: replaced
 await client.jset("user:1", "/age", 42);                  // true: added
 await client.jset("user:1", "/tags/-", "b");              // true: appended
+await client.jincr("user:1", "/visits");                  // 1: a missing field counts as 0
 await client.jdel("user:1", "/name");                     // true: deleted
 await client.jget("user:1", "/name", { default: "?" });   // '?'
 ```
 
 - The path is a [JSON Pointer](https://datatracker.ietf.org/doc/html/rfc6901): `/` before each field name or array index. In a name, write `~1` for `/` and `~0` for `~`.
-- `jset` only creates the last part of the path. It gives `false` if the key or the parent does not exist, and `jdel` if there is nothing to delete.
+- `jset` only creates the last part of the path. It gives `false` if the key or the parent does not exist, and `jdel` if there is nothing to delete; `jincr` rejects with `KeyNotFoundError` or `PathNotFoundError`.
 - Clients that change different fields of a key at the same time lose nothing.
 - `NotJsonError` means that the stored value is not JSON.
 
-They need a ZestDB server that has the `jget` command.
+They need a ZestDB server that has the `jget` command, and `jincr` one that has the `jincr` command.
+
+### Finding keys by a field
+
+`jfind` returns the entries whose JSON holds a value, without reading the others. The server needs an index on that field, declared in its [`JsonIndexes`](https://github.com/ZestDB-HQ/ZestDB/blob/main/docs/configuration.md#json-indexes) with a key prefix and a pointer:
+
+```yaml
+JsonIndexes:
+  - { prefix: "user:", pointer: /address/city }
+  - { prefix: "user:", pointer: /age }
+```
+
+```js
+const inParis = await client.jfind("user:", "/address/city", "Paris");   // { 'user:1': {...}, 'user:8': {...} }
+await client.jfind("user:", "/age", 42, { limit: 100 });                 // the first 100
+```
+
+- Give the prefix and the pointer of the index: any other pair rejects with `IndexNotFoundError`.
+- A string, a number, a boolean or `null` can be found, not an object nor an array. `"42"` is a text and `42` a number.
+- It takes the same options as `getBy`: see [ranges and reverse order](#ranges-and-reverse-order) and [reading page by page](#reading-page-by-page).
 
 ## Expiration
 
@@ -127,6 +150,12 @@ await client.set("promo", "on", { expireAt: new Date("2027-01-01T00:00:00Z") });
 await client.ttl("session:42");    // seconds left, rounded up
 await client.expire("user:1", 60); // false if the key does not exist
 await client.persist("user:1");    // remove the TTL
+```
+
+`getex` reads a value and restarts its TTL at once, for a session that lasts as long as it is used. It needs a ZestDB server that has the `getex` command:
+
+```js
+await client.getex("session:42", 3600);   // "token", null if the session has expired
 ```
 
 `ttl()` returns `TTL_PERSISTENT` (-1) for a key without a TTL and `TTL_MISSING` (-2) for a missing key. Durations are whole seconds; absolute dates are milliseconds since the epoch or a `Date`.
@@ -147,7 +176,7 @@ await client.cas("balance", "100", "80");  // true: replaced
 await client.cas("balance", "100", "60");  // false: the value is now "80"
 ```
 
-`cas` compares the stored text byte for byte, so `expected` must be a string. `incr` and `decr` keep the key's TTL. They take a number or a `bigint` amount and resolve a number, so results beyond `Number.MAX_SAFE_INTEGER` lose precision.
+`cas` compares the stored text byte for byte, so `expected` must be a string or a `Uint8Array`. `incr` and `decr` keep the key's TTL. They take a number or a `bigint` amount and resolve a number, so results beyond `Number.MAX_SAFE_INTEGER` lose precision.
 
 ### Checking a value
 
@@ -160,7 +189,7 @@ await client.check("balance", null);   // true if the key does not exist
 
 It only tells what was true when it ran: another client can change the key right after. To write only if a value has not changed, use `cas`, which compares and writes at once, or a [transaction](#transactions). `check` needs a ZestDB server that has the `check` command.
 
-### One-time tokens and simple queues
+### One-time tokens and queues
 
 `getdel` reads and deletes a key at once, so only one client gets the value. `getset` stores a value and returns the one it replaced:
 
@@ -172,7 +201,29 @@ await client.getdel("token:8f3a");     // null
 await client.getset("config", "v2");   // the previous value, null if there was none
 ```
 
-A value is gone once `getdel` has returned it: if the client crashes before using it, or the connection drops before the reply arrives, it is lost. Both need a ZestDB server that has the `getdel` command.
+Both need a ZestDB server that has the `getdel` command.
+
+`take` does the same for the first keys of a pattern, which makes a queue shared by several workers:
+
+```js
+import { Match } from "zestdb-js";
+
+await client.set("job:0001", { photo: "a.png" });
+
+while (true) {
+  const jobs = Object.entries(await client.take(Match.PREFIX, "job:", { limit: 10 }));   // up to 10 jobs, 1 without limit
+  if (jobs.length === 0) break;                                                          // none left
+  for (const [key, job] of jobs) {
+    // ...
+  }
+}
+```
+
+- Two workers never get the same job, and an empty answer means that there is none left.
+- The jobs come in the byte order of their keys: write the numbers with a fixed width, since `job:10` is before `job:9`.
+- `take` needs a ZestDB server that has the `take` command.
+
+A value is gone once `getdel` or `take` has returned it: if the client crashes before using it, or the connection drops before the reply arrives, it is lost. If an `after` trigger of the server fails, `take` rejects with its error, whose `response` holds the entries already deleted.
 
 ### Locks
 
@@ -195,7 +246,7 @@ The lock expires on its own if its holder crashes. Past the TTL another client c
 
 ## Pattern commands
 
-`count`, `keys`, `getBy`, `setBy` and `deleteBy` select keys with a `Match` rule and a pattern (which cannot hold whitespace):
+`count`, `keys`, `getBy`, `take`, `setBy` and `deleteBy` select keys with a `Match` rule and a pattern (which cannot hold whitespace):
 
 | Match | Selects keys that |
 | --- | --- |
@@ -219,9 +270,21 @@ await client.deleteBy(Match.REGEX, "^tmp:[0-9]+$");         // how many keys wer
 
 `Match.EXACT` needs a server that has the `eq` mode (the same versions as `observe`).
 
+### Ranges and reverse order
+
+`keys`, `getBy`, `take` and `jfind` also take `between`, for the keys from one to another (both included, in byte order), and `reverse`, for the last keys first:
+
+```js
+await client.getBy(Match.PREFIX, "temp:kitchen:", { reverse: true, limit: 10 });                        // the last 10 values
+await client.getBy(null, null, { between: ["temp:kitchen:2026-11-01", "temp:kitchen:2026-11-02"] });   // one day
+await client.keys(Match.PREFIX, "log:", { between: ["log:2026-11", "log:2026-12"], reverse: true });   // with a pattern too
+```
+
+The upper bound is a key, not a prefix: `log:2026-11-02T08:00` sorts after `log:2026-11-02`. Both options need a ZestDB server that has the `take` command.
+
 ### Reading page by page
 
-`keys` and `getBy` return the smallest keys first when they have a `limit`. Give the last key of a page as `after` to get the next one, until a page is empty:
+`keys` and `getBy` return the smallest keys first when they have a `limit`. Give the last key of a page as `after` to get the next one, until a page is empty (with `reverse`, the pages go from the last key to the first):
 
 ```js
 let after = null;
@@ -237,9 +300,9 @@ while (true) {
 
 A key present from the first page to the last is returned exactly once. With `PREFIX` or no pattern, a page only costs the entries it returns; with the other modes, the server also tests the keys in between, so prefer large pages when few of them match.
 
-- JavaScript objects always list keys made only of digits (`"42"`) first, in numeric order, so the last key of a `getBy` page is then not the right one. Page such keys with `keys`, which gives an array in the server's order.
+- JavaScript objects always list keys made only of digits (`"42"`) first, in numeric order, whatever the server's order and `reverse`, so the last key of a `getBy` page is then not the right one. Page such keys with `keys`, which gives an array in the server's order.
 - `after` needs a ZestDB server that has the `delif` command: an older one ignores it in `getBy` and would answer the first page forever.
-- A reply holds 64 MiB at most. A larger `keys` or `getBy` rejects with `PayloadTooLargeError`: read a large database this way.
+- A reply holds 64 MiB at most. A larger `keys`, `getBy` or `jfind` rejects with `PayloadTooLargeError`: read a large database this way.
 
 ## Following changes
 
@@ -257,7 +320,7 @@ for await (const event of await client.observe(Match.PREFIX, "sensor:")) {
 }
 ```
 
-`on` chooses the events: `"set"`, `"del"`, `"expire"`, or an array of them. Without it, the loop receives the writes and the deletions, so ask for the keys that reach the end of their TTL with `{ on: ["set", "del", "expire"] }`. The `read` role is enough, and a user limited to a key prefix only receives the changes of its own keys. The commands `expire` and `persist` give no event.
+`on` chooses the events: `"set"`, `"del"`, `"expire"`, or an array of them. Without it, the loop receives the writes and the deletions, so ask for the keys that reach the end of their TTL with `{ on: ["set", "del", "expire"] }`. The `read` role is enough, and a user limited to a key prefix only receives the changes of its own keys. The commands `expire`, `persist` and `getex` give no event.
 
 Each observer has its own connection, so `client` stays usable inside the loop; it counts in the server's `MaxConnections`. Leaving the loop closes it. To end the loop from elsewhere, keep the observer and call `close()` on it. To follow several patterns on one connection, add them with `await stream.observe(Match.PREFIX, "alarm:")`, even while the loop waits.
 
@@ -344,13 +407,14 @@ async function transfer(client, source, target, amount) {
 }
 ```
 
-- It accepts `check`, `set`, `getset`, `delete` and `getdel`. They run in order, and each one sees the changes of the ones before it.
+- It accepts `check` and every command that writes one key: `set`, `setnx`, `cas`, `getset`, `incr`, `decr`, `jset`, `jdel`, `jincr`, `expire`, `expireat`, `persist`, `getex`, `delete`, `getdel` and `deleteIf`. They run in order, and each one sees the changes of the ones before it.
+- A `setnx`, a `cas` or a `deleteIf` that is refused stops the transaction with `TransactionConflictError`, like a `check`. A `jset`, a `jdel` or a `jincr` of a missing key stops it with `KeyNotFoundError`. The other commands accept a missing key.
 - `check` compares the stored text: read it with `{ raw: true }`. `check(key, null)`, which is also what `get` gives for a missing key, requires that the key does not exist.
 - `execute()` resolves one result per command, converted as the client would. If it rejects with a server error, nothing was applied, except with `WalWriteFailedError`; the error's `command` is the one that stopped the transaction.
-- Nothing is locked between your reads and `execute()`, so a client that crashes blocks nobody. If many clients change the same key, they retry often: for a counter, use `incr`.
+- Nothing is locked between your reads and `execute()`, so a client that crashes blocks nobody. If many clients change the same key, they retry often: for a counter, use `incr`, alone or in the transaction, instead of a `check` and a `set`.
 - A transaction counts for as many commands as it holds in the user's rate limit: one with more commands than the user's `burst` is always refused.
 
-It needs a ZestDB server that has the `multi` command.
+It needs a ZestDB server that has the `multi` command. One that does not have `take` only accepts `check`, `set`, `getset`, `delete` and `getdel`, and refuses the others with `UnknownCommandError`.
 
 ## Administration
 
@@ -422,7 +486,7 @@ try {
 | `ServerError` | 5xx | `WriteFailedError`, `ArchiveFailedError` |
 | `ScriptingError` | 6xx | `ScriptError`, `FunctionNotFoundError` |
 
-The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `jget`, `getdel` and `getset`, and `false` for `delete`, `deleteIf`, `jset`, `jdel`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`, and so does `clientsKill` for a connection that is not open.
+The full list, one error class per code, is in the [API reference](api.md#server-return-codes). A few codes are turned into return values instead of errors: a missing key gives `null` (or `default`) for `get`, `jget`, `getdel`, `getex` and `getset`, and `false` for `delete`, `deleteIf`, `jset`, `jdel`, `expire`, `expireat` and `persist`; a refused `setnx`, `cas` or `deleteIf`, or a `check` that does not match, gives `false`, and so does `clientsKill` for a connection that is not open.
 
 `err.message` holds the Lua error message for codes 600, 603 and 604, and is empty otherwise. `String(err)` and the stack trace show the code, that message and the command, for logs.
 
@@ -464,6 +528,8 @@ The two clients have the same commands, errors and behavior. What changes follow
 | `ttl=datetime.timedelta(minutes=5)` | `{ ttl: 300 }`: whole seconds only |
 | `expire_at=datetime(..., tzinfo=UTC)` | `{ expireAt: new Date(...) }` or milliseconds |
 | `ValueError` | `RangeError` |
+| `bytes` | `Uint8Array` to write, `Buffer` when read |
+| `client.get_by(between=("a", "b"))` | `client.getBy(null, null, { between: ["a", "b"] })` |
 | `with zestdb.connect(...) as client:` | `await using client = await zestdb.connect(...)` |
 | `with client.observe(...) as stream:` then `for event in stream:` | `for await (const event of await client.observe(...))` |
 | `len(pipeline)` | `pipeline.length` |

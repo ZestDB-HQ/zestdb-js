@@ -21,7 +21,7 @@ export const TTL_PERSISTENT = -1;
 /** `ttl()` result for a key that does not exist. */
 export const TTL_MISSING = -2;
 
-/** A value sent to or read from the server. A non-string value is stored as JSON. */
+/** A value sent to or read from the server. A value that is neither a string nor a Uint8Array is stored as JSON. */
 export type Value = string | number | boolean | null | object;
 /** A key: a non-empty string without whitespace. */
 export type Key = string;
@@ -32,7 +32,7 @@ export type Timestamp = number | Date;
 
 type ValueOf<T> = T[keyof T];
 
-/** How a pattern selects keys in `count`, `keys`, `getBy`, `setBy`, `deleteBy` and `observe`. */
+/** How a pattern selects keys in `count`, `keys`, `getBy`, `take`, `setBy`, `deleteBy` and `observe`. */
 export const Match = {
   /** The key equals the pattern. */
   EXACT: "eq",
@@ -49,9 +49,9 @@ export type Match = ValueOf<typeof Match>;
 
 /** What happened to a key, in an `Event`. */
 export const EventType = {
-  /** A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `incr`, `setBy`, a transaction, a script... */
+  /** A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `jincr`, `incr`, `setBy`, a transaction, a script... */
   SET: "set",
-  /** The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. */
+  /** The key was deleted, by `delete`, `deleteIf`, `getdel`, `take`, `deleteBy` or a transaction. */
   DELETE: "del",
   /** The key reached the end of its TTL. Only received when `on` asks for it. */
   EXPIRE: "expire",
@@ -142,6 +142,7 @@ export const ReturnCode = {
   NOT_JSON: 212,
   PATH_NOT_FOUND: 213,
   HISTORY_LOST: 214,
+  INDEX_NOT_FOUND: 215,
   AUTH_FAILED: 300,
   PERMISSION_DENIED: 301,
   SESSION_REVOKED: 302,
@@ -178,11 +179,11 @@ export type ReturnCode = ValueOf<typeof ReturnCode>;
 export class Reply {
   /** The return code; a code this client does not know is kept as is. */
   readonly code: number;
-  /** The decoded `response` field: a string, or an array or object for bulk commands. */
+  /** The decoded `response` field: a string, a Buffer for a value that is not UTF-8, or an array or object for bulk commands. */
   readonly response: unknown;
   /** The number of entries read or modified. */
   readonly affectedRows: number;
-  /** The response exactly as the server sent it. */
+  /** The response exactly as the server sent it, in base64 for a value that is not UTF-8. */
   readonly rawResponse: string;
 
   constructor(code: number, response: unknown, affectedRows: number, rawResponse = "") {

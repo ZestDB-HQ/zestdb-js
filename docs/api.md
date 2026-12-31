@@ -193,7 +193,7 @@ client.get(key: string, options?: { default?: Value; raw?: boolean }): Promise<V
 
 Resolve the value of `key`.
 
-Stored text that is valid JSON comes back decoded (`"42"` gives 42, an object gives an object); any other text comes back as a string.
+Stored text that is valid JSON comes back decoded (`"42"` gives 42, an object gives an object); any other text comes back as a string, and a value that is not UTF-8 as a `Buffer`.
 
 **Arguments**
 
@@ -212,7 +212,7 @@ Resolve true if `key` exists and has not expired.
 #### `client.check()`
 
 ```ts
-client.check(key: string, expected: string | null): Promise<boolean>
+client.check(key: string, expected: string | Uint8Array | null): Promise<boolean>
 ```
 
 Resolve true if the value of `key` equals `expected`. Changes nothing.
@@ -224,7 +224,7 @@ Resolve true if the value of `key` equals `expected`. Changes nothing.
 
 **Rejects with**
 
-- `TypeError`: `expected` is neither a string nor `null`.
+- `TypeError`: `expected` is not a string, a `Uint8Array` or `null`.
 
 #### `client.ttl()`
 
@@ -252,7 +252,7 @@ Resolve the number of live keys, or of the keys matching `pattern`. Values are n
 #### `client.keys()`
 
 ```ts
-client.keys(match?: Match | string | null, pattern?: string | null, options?: { limit?: number | null; after?: string | null }): Promise<string[]>
+client.keys(match?: Match | string | null, pattern?: string | null, options?: { limit?: number | null; after?: string | null; between?: readonly [string, string] | null; reverse?: boolean }): Promise<string[]>
 ```
 
 Resolve the live keys, sorted, or the keys matching `pattern`. Values are not read.
@@ -262,7 +262,9 @@ Resolve the live keys, sorted, or the keys matching `pattern`. Values are not re
 - `match`: How `pattern` selects keys. Give both `match` and `pattern`, or neither (`null`).
 - `pattern`: The pattern, without whitespace.
 - `limit`: Return only the `limit` smallest keys.
-- `after`: Return only the keys that sort after this one: the last key of the previous page.
+- `after`: Return only the keys that sort after this one, or before it with `reverse`: the last key of the previous page.
+- `between`: Return only the keys from the first one to the second one, both included.
+- `reverse`: Return the last keys first; with `limit`, the `limit` largest ones.
 
 **Rejects with**
 
@@ -271,17 +273,19 @@ Resolve the live keys, sorted, or the keys matching `pattern`. Values are not re
 #### `client.getBy()`
 
 ```ts
-client.getBy(match: Match | string, pattern: string, options?: { limit?: number | null; after?: string | null }): Promise<Record<string, Value>>
+client.getBy(match?: Match | string | null, pattern?: string | null, options?: { limit?: number | null; after?: string | null; between?: readonly [string, string] | null; reverse?: boolean }): Promise<Record<string, Value>>
 ```
 
 Resolve the entries whose key matches `pattern`, as an object from key to value, values decoded like `get()`.
 
 **Arguments**
 
-- `match`: How `pattern` selects keys.
+- `match`: How `pattern` selects keys. With `null` for `match` and `pattern`, give one of the options.
 - `pattern`: The pattern, without whitespace.
 - `limit`: Return only the entries of the `limit` smallest keys.
-- `after`: Return only the keys that sort after this one: the last key of the previous page.
+- `after`: Return only the keys that sort after this one, or before it with `reverse`: the last key of the previous page.
+- `between`: Return only the keys from the first one to the second one, both included.
+- `reverse`: Return the last keys first; with `limit`, the `limit` largest ones.
 
 **Rejects with**
 
@@ -307,6 +311,31 @@ Resolve a part of the JSON value of `key`, without receiving the rest.
 - `InvalidPointerError`: `pointer` does not start with `/`, or has a `~` not followed by `0` or `1`.
 - `NotJsonError`: The value of `key` is not JSON.
 
+#### `client.jfind()`
+
+```ts
+client.jfind(prefix: string, pointer: string, value: Value, options?: { limit?: number | null; after?: string | null; between?: readonly [string, string] | null; reverse?: boolean }): Promise<Record<string, Value>>
+```
+
+Resolve the entries whose JSON holds `value` at `pointer`, as an object from key to value, without reading the others.
+
+The server needs an index: an entry of its [`JsonIndexes`](https://github.com/ZestDB-HQ/ZestDB/blob/main/docs/configuration.md#json-indexes) with this `prefix` and this `pointer`.
+
+**Arguments**
+
+- `prefix`: The prefix of the index: only the keys that start with it are found.
+- `pointer`: The JSON Pointer of the index, such as `/address/city`.
+- `value`: A string, a number, a boolean or `null`. Like in `jset()`, `"42"` is a text.
+- `limit`: Return only the entries of the `limit` smallest keys.
+- `after`: Return only the keys that sort after this one, or before it with `reverse`.
+- `between`: Return only the keys from the first one to the second one, both included.
+- `reverse`: Return the last keys first.
+
+**Rejects with**
+
+- `IndexNotFoundError`: The server has no such index.
+- `PayloadTooLargeError`: The reply would exceed 64 MiB: read it [page by page](guide.md#reading-page-by-page), with `limit` and `after`.
+
 #### `client.info()`
 
 ```ts
@@ -331,7 +360,7 @@ client.set(key: string, value: Value, options?: { ttl?: Duration | null; expireA
 
 Store `value` under `key`, replacing any previous value and TTL.
 
-A string is stored as is; any other value as JSON.
+A string is stored as is, and a `Uint8Array` too; any other value as JSON.
 
 **Arguments**
 
@@ -344,7 +373,6 @@ A string is stored as is; any other value as JSON.
 
 - `RangeError`: Both `ttl` and `expireAt` are given.
 - `TypeError`: `value` cannot be converted to JSON (`undefined`, a function, a `bigint`).
-- `EmptyValueError`: `value` is the empty string.
 
 #### `client.setnx()`
 
@@ -367,7 +395,7 @@ True if the key was created, false if it already existed.
 #### `client.cas()`
 
 ```ts
-client.cas(key: string, expected: string, newValue: Value): Promise<boolean>
+client.cas(key: string, expected: string | Uint8Array, newValue: Value): Promise<boolean>
 ```
 
 Replace the value of `key` with `newValue` only if it currently equals `expected`.
@@ -386,7 +414,7 @@ True if the value was replaced, false if it differed.
 
 **Rejects with**
 
-- `TypeError`: `expected` is not a string.
+- `TypeError`: `expected` is neither a string nor a `Uint8Array`.
 
 #### `client.incr()`
 
@@ -429,7 +457,7 @@ Delete `key`. Resolve true if it existed.
 #### `client.deleteIf()`
 
 ```ts
-client.deleteIf(key: string, expected: string): Promise<boolean>
+client.deleteIf(key: string, expected: string | Uint8Array): Promise<boolean>
 ```
 
 Delete `key` only if its value currently equals `expected`.
@@ -445,7 +473,7 @@ True if the key was deleted, false if its value differed or it did not exist.
 
 **Rejects with**
 
-- `TypeError`: `expected` is not a string.
+- `TypeError`: `expected` is neither a string nor a `Uint8Array`.
 
 #### `client.getdel()`
 
@@ -461,6 +489,48 @@ Delete `key` and resolve the value it had: only one client gets it.
 - `default`: Returned when the key does not exist or has expired; `null` by default. A stored `null` also gives `null`.
 - `raw`: Return the stored text exactly, without JSON decoding.
 
+#### `client.getex()`
+
+```ts
+client.getex(key: string, duration: Duration, options?: { default?: Value; raw?: boolean }): Promise<Value>
+```
+
+Resolve the value of `key` and make it expire after `duration` seconds: a session that lasts as long as it is used.
+
+Needs the write role.
+
+**Arguments**
+
+- `key`: The key.
+- `duration`: The new TTL, which replaces the current one.
+- `default`: Returned when the key does not exist or has expired; `null` by default. A stored `null` also gives `null`.
+- `raw`: Return the stored text exactly, without JSON decoding.
+
+#### `client.take()`
+
+```ts
+client.take(match?: Match | string | null, pattern?: string | null, options?: { limit?: number | null; after?: string | null; between?: readonly [string, string] | null; reverse?: boolean }): Promise<Record<string, Value>>
+```
+
+Delete the first keys matching `pattern` and resolve their entries, as an object from key to value: two clients never get the same key.
+
+An empty object means that no key is left. The entries are lost if the reply never arrives.
+
+**Arguments**
+
+- `match`: How `pattern` selects keys. With `null` for `match` and `pattern`, give one of the options.
+- `pattern`: The pattern, without whitespace.
+- `limit`: Take up to `limit` keys, together; 1 by default.
+- `after`: Take only the keys that sort after this one, or before it with `reverse`.
+- `between`: Take only the keys from the first one to the second one, both included.
+- `reverse`: Take the last keys, the last one first.
+
+**Rejects with**
+
+- `ReadFailedError`: A value is damaged on the server's disk: nothing was deleted, and `response` holds its key.
+- `ScriptingError`: An `after` trigger failed: the keys are deleted, and `response` holds their entries.
+- `PayloadTooLargeError`: The reply would exceed 64 MiB: nothing was deleted.
+
 #### `client.getset()`
 
 ```ts
@@ -473,13 +543,12 @@ Store `newValue` under `key` like `set()`, removing any TTL, and resolve the val
 
 - `key`: The key.
 - `newValue`: The new value, converted like in `set()`.
-- `default`: Returned when the key did not exist; `null` by default. A stored `null` also gives `null`.
+- `default`: Returned when the key did not exist, or held an empty value; `null` by default. A stored `null` also gives `null`.
 - `raw`: Return the replaced text exactly, without JSON decoding.
 
 **Rejects with**
 
 - `TypeError`: `newValue` cannot be converted to JSON (`undefined`, a function, a `bigint`).
-- `EmptyValueError`: `newValue` is the empty string.
 
 #### `client.jset()`
 
@@ -525,6 +594,24 @@ True if it was deleted, false if the key or that part does not exist.
 **Rejects with**
 
 - `InvalidPointerError`: `pointer` is empty, does not start with `/`, or has a `~` not followed by `0` or `1`.
+- `NotJsonError`: The value of `key` is not JSON.
+
+#### `client.jincr()`
+
+```ts
+client.jincr(key: string, pointer: string, amount?: number | bigint): Promise<number>
+```
+
+Atomically add `amount` (1 by default, may be negative) to an integer of the JSON value of `key` and resolve the result.
+
+A missing field counts as 0. The rest and the TTL are kept. A result beyond `Number.MAX_SAFE_INTEGER` loses precision.
+
+**Rejects with**
+
+- `KeyNotFoundError`: The key does not exist.
+- `PathNotFoundError`: The parent of that field does not exist.
+- `NotAnIntegerError`: The field is not a 64-bit integer.
+- `IntegerOverflowError`: The result would leave the 64-bit integer range.
 - `NotJsonError`: The value of `key` is not JSON.
 
 #### `client.expire()`
@@ -939,6 +1026,18 @@ Each method checks its arguments, queues the command and returns the transaction
 | `transaction.getset(key, newValue, options?)` | Queue a [`getset()`](#clientgetset). |
 | `transaction.delete(key)` | Queue a [`delete()`](#clientdelete). A missing key does not stop the transaction. |
 | `transaction.getdel(key, options?)` | Queue a [`getdel()`](#clientgetdel). A missing key does not stop the transaction. |
+| `transaction.setnx(key, value, options?)` | Queue a [`setnx()`](#clientsetnx). An existing key stops the transaction. |
+| `transaction.cas(key, expected, newValue)` | Queue a [`cas()`](#clientcas). Another value stops the transaction. |
+| `transaction.deleteIf(key, expected)` | Queue a [`deleteIf()`](#clientdeleteif). A missing key or another value stops the transaction. |
+| `transaction.incr(key, amount?)` | Queue an [`incr()`](#clientincr). |
+| `transaction.decr(key, amount?)` | Queue a [`decr()`](#clientdecr). |
+| `transaction.jset(key, pointer, newValue)` | Queue a [`jset()`](#clientjset). A missing key or parent stops the transaction. |
+| `transaction.jdel(key, pointer)` | Queue a [`jdel()`](#clientjdel). A missing key or part stops the transaction. |
+| `transaction.jincr(key, pointer, amount?)` | Queue a [`jincr()`](#clientjincr). A missing key or parent stops the transaction. |
+| `transaction.getex(key, duration, options?)` | Queue a [`getex()`](#clientgetex). A missing key does not stop the transaction. |
+| `transaction.expire(key, duration)` | Queue an [`expire()`](#clientexpire). A missing key does not stop the transaction. |
+| `transaction.expireat(key, when)` | Queue an [`expireat()`](#clientexpireat). A missing key does not stop the transaction. |
+| `transaction.persist(key)` | Queue a [`persist()`](#clientpersist). A missing key does not stop the transaction. |
 | `transaction.reset()` | Empty the queue without sending anything. |
 
 `transaction.length` is the number of queued commands.
@@ -955,7 +1054,7 @@ Each result is converted as the matching Client method converts it. The queue is
 
 **Rejects with**
 
-- `TransactionConflictError`: A `check` failed, and nothing was applied: read the values again and retry. Its `index` property is the position of the `check`, from 0.
+- `TransactionConflictError`: A `check`, `setnx`, `cas` or `deleteIf` failed, and nothing was applied: read the values again and retry. Its `index` property is the position of that command, from 0.
 - `WalWriteFailedError`: The transaction was applied but may be lost if the server crashes.
 - `ZestError`: The server refused a command, the error's `command`, and nothing was applied.
 - `ConnectionError`: The connection failed: the transaction was applied entirely, or not at all.
@@ -1055,7 +1154,7 @@ const m: Match = Match.PREFIX; // "sw"
 
 ### `Match`
 
-How a pattern selects keys in `count`, `keys`, `getBy`, `setBy`, `deleteBy` and `observe`.
+How a pattern selects keys in `count`, `keys`, `getBy`, `take`, `setBy`, `deleteBy` and `observe`.
 
 | Member | Value | Meaning |
 | --- | --- | --- |
@@ -1071,8 +1170,8 @@ What happened to a key, in an `Event`.
 
 | Member | Value | Meaning |
 | --- | --- | --- |
-| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `incr`, `setBy`, a transaction, a script... |
-| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel`, `deleteBy` or a transaction. |
+| `SET` | `"set"` | A value was written, by any command: `set`, `setnx`, `cas`, `getset`, `jset`, `jdel`, `jincr`, `incr`, `setBy`, a transaction, a script... |
+| `DELETE` | `"del"` | The key was deleted, by `delete`, `deleteIf`, `getdel`, `take`, `deleteBy` or a transaction. |
 | `EXPIRE` | `"expire"` | The key reached the end of its TTL. Only received when `on` asks for it. |
 
 ### `Role`
@@ -1143,9 +1242,9 @@ Properties: `code, response, affectedRows, rawResponse`
 One server reply, as resolved by `client.executeCommand()`.
 
 - `code`: The return code; a code this client does not know is kept as is.
-- `response`: The decoded `response` field: a string, or an array or object for bulk commands.
+- `response`: The decoded `response` field: a string, a `Buffer` for a value that is not UTF-8, or an array or object for bulk commands.
 - `affectedRows`: The number of entries read or modified.
-- `rawResponse`: The response exactly as the server sent it.
+- `rawResponse`: The response exactly as the server sent it, in base64 for a value that is not UTF-8.
 
 #### `Reply.ok`
 
@@ -1333,28 +1432,29 @@ Error
 | 105 | `MissingArgumentsError` | `RequestError` | Not enough arguments. |
 | 106 | `InvalidModeError` | `RequestError` | `deleteBy()` with an invalid mode, or a regex that is invalid, too complex or uses back-references. Also `observe` when `on` is empty, or when the server is too old for `"expire"`, several events or `resume`. |
 | 107 | `InvalidRegexError` | `RequestError` | Invalid mode, or a regex that is invalid, too complex, too slow or uses back-references. |
-| 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. |
+| 108 | `InvalidLimitError` | `RequestError` | `lim` is not followed by a whole number, or an option of `keys`, `getby`, `take` or `jfind` is unknown. |
 | 109 | `InvalidTtlError` | `RequestError` | The TTL is not a positive integer. |
 | 110 | `MalformedBatchError` | `RequestError` | A command length in the request frame does not match its content. |
-| 111 | `PayloadTooLargeError` | `RequestError` | The request exceeds 64 MiB (1 MiB before authentication), or its reply would: read `keys()` and `getBy()` [page by page](guide.md#reading-page-by-page). In a pipeline, the commands that follow 64 MiB of replies are not run, and get it too. |
-| 112 | `InvalidIncrementError` | `RequestError` | The `incr` / `decr` increment is not an integer. |
+| 111 | `PayloadTooLargeError` | `RequestError` | The request exceeds 64 MiB (1 MiB before authentication), or its reply would: read `keys()`, `getBy()` and `jfind()` [page by page](guide.md#reading-page-by-page). In a pipeline, the commands that follow 64 MiB of replies are not run, and get it too. |
+| 112 | `InvalidIncrementError` | `RequestError` | The `incr` / `decr` / `jincr` increment is not an integer. |
 | 113 | `InvalidValueFormatError` | `RequestError` | A value is not between double quotes, something follows it, or the command has too many words. |
-| 114 | `InvalidPointerError` | `RequestError` | `jget`, `jset` or `jdel` with an invalid JSON Pointer, or `jdel` on the whole document. |
+| 114 | `InvalidPointerError` | `RequestError` | `jget`, `jset`, `jdel` or `jincr` with an invalid JSON Pointer, or `jdel` on the whole document. |
 | 200 | `KeyNotFoundError` | `DataError` | The key does not exist, was deleted or has expired. |
 | 201 | `InvalidKeyError` | `DataError` | The key is longer than `MaxKeySize`. |
 | 202 | `ValueTooLargeError` | `DataError` | The value is longer than `MaxValueSize`. |
-| 203 | `EmptyValueError` | `DataError` | The value is empty. |
-| 204 | `JsonOnlyError` | `DataError` | `jsonOnly` is enabled and the value is not valid JSON. |
-| 205 | `NotAnIntegerError` | `DataError` | `incr` / `decr` on a value that is not a 64-bit integer; it is left unchanged. |
-| 206 | `IntegerOverflowError` | `DataError` | `incr` / `decr` would leave the 64-bit integer range; the value is left unchanged. |
+| 203 | `EmptyValueError` | `DataError` | `user add` or `user passwd` with an empty password. A server that does not have `take` also refuses an empty value. |
+| 204 | `JsonOnlyError` | `DataError` | `jsonOnly` is enabled, or the command is `jset` or `jfind`, and the value is not valid JSON. |
+| 205 | `NotAnIntegerError` | `DataError` | `incr` / `decr` / `jincr` on a value, or a field, that is not a 64-bit integer; it is left unchanged. |
+| 206 | `IntegerOverflowError` | `DataError` | `incr` / `decr` / `jincr` would leave the 64-bit integer range; the value is left unchanged. |
 | 207 | `KeyExistsError` | `DataError` | `setnx` or `check` on an existing key. `setnx()` and `check()` resolve false instead; seen via `executeCommand()`. |
 | 208 | `ValueMismatchError` | `DataError` | `cas`, `delif` or `check` found another value. `cas()`, `deleteIf()` and `check()` resolve false instead; seen via `executeCommand()`. |
 | 209 | `ArchiveNotFoundError` | `DataError` | `restore`: no such archive in `ArchiveStoragePath`. |
 | 210 | `InvalidArchiveError` | `DataError` | `restore`: the archive is unreadable or unsafe; the database is left unchanged. |
-| 211 | `TransactionConflictError` | `DataError` | A `check` of a transaction failed, and nothing was applied. Read the values again and retry. |
-| 212 | `NotJsonError` | `DataError` | `jget`, `jset` or `jdel` on a value that is not JSON. |
-| 213 | `PathNotFoundError` | `DataError` | The pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. |
+| 211 | `TransactionConflictError` | `DataError` | A `check`, `setnx`, `cas` or `deleteIf` of a transaction failed, and nothing was applied. Read the values again and retry. |
+| 212 | `NotJsonError` | `DataError` | `jget`, `jset`, `jdel` or `jincr` on a value that is not JSON. |
+| 213 | `PathNotFoundError` | `DataError` | The pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false; `jincr()` rejects with it. |
 | 214 | `HistoryLostError` | `DataError` | `observe()` cannot `resume`: the server no longer has every change since that position. Observe without `resume`, then read the keys again. |
+| 215 | `IndexNotFoundError` | `DataError` | `jfind` with a prefix and a pointer that the server's `JsonIndexes` does not have. |
 | 300 | `AuthenticationError` | `AccessError` | Wrong user or password, or the user is locked out for 60 s after 5 failures from this address. |
 | 301 | `PermissionDeniedError` | `AccessError` | The user's role does not allow this command, or the key is outside the user's `keyPrefix`. |
 | 302 | `SessionRevokedError` | `AccessError` | The user was deleted or its password changed; the connection is closed. |
@@ -1412,15 +1512,15 @@ These are TypeScript types only; they do not exist at runtime.
 
 | Type | Definition | Meaning |
 | --- | --- | --- |
-| `Value` | `string \| number \| boolean \| null \| object` | A value sent to or read from the server. A non-string value is stored as JSON. |
+| `Value` | `string \| number \| boolean \| null \| object` | A value sent to or read from the server. A value that is neither a string nor a `Uint8Array` is stored as JSON. |
 | `Key` | `string` | A key: a non-empty string without whitespace. |
 | `Duration` | `number` | A relative duration, in whole seconds. |
 | `Timestamp` | `number \| Date` | An absolute date: milliseconds since the Unix epoch, or a `Date`. |
 | `ConnectOptions` | | The options of [`connect()`](#connect). |
-| `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget), `jget()`, `getdel()` and `getset()`. |
+| `GetOptions` | `{ default?, raw? }` | The options of [`client.get()`](#clientget), `jget()`, `getdel()`, `getex()` and `getset()`. |
 | `SetOptions` | `{ ttl?, expireAt? }` | The options of [`client.set()`](#clientset). |
 | `LimitOptions` | `{ limit? }` | The options of `setBy()` and `deleteBy()`. |
-| `PageOptions` | `{ limit?, after? }` | The options of `keys()` and `getBy()`. |
+| `PageOptions` | `{ limit?, after?, between?, reverse? }` | The options of `keys()`, `getBy()`, `take()` and `jfind()`. |
 | `ObserveOptions` | `{ on?, resume?, raw? }` | The options of [`client.observe()`](#clientobserve). |
 | `UserOptions` | `{ keyPrefix? }` | The options of [`client.admin.userAdd()`](#clientadminuseradd). |
 | `PipelineOptions` | `{ raiseOnError? }` | The options of [`client.pipeline()`](#clientpipeline). |

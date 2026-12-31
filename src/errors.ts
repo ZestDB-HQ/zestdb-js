@@ -99,7 +99,7 @@ export class MissingArgumentsError extends RequestError {}
 export class InvalidModeError extends RequestError {}
 /** 107: invalid mode, or a regex that is invalid, too complex, too slow or uses back-references. */
 export class InvalidRegexError extends RequestError {}
-/** 108: `lim` is not followed by a whole number, or an option of `keys` / `getby` is unknown. */
+/** 108: `lim` is not followed by a whole number, or an option of `keys`, `getby`, `take` or `jfind` is unknown. */
 export class InvalidLimitError extends RequestError {}
 /** 109: the TTL is not a positive integer. */
 export class InvalidTtlError extends RequestError {}
@@ -109,15 +109,15 @@ export class MalformedBatchError extends RequestError {}
  * 111: the request exceeds 64 MiB (1 MiB before authentication), or its reply would.
  *
  * The client throws it before sending a request that is too large; the server would close the connection.
- * For a reply, read `keys()` and `getBy()` page by page. In a pipeline, the commands that follow 64 MiB
+ * For a reply, read `keys()`, `getBy()` and `jfind()` page by page. In a pipeline, the commands that follow 64 MiB
  * of replies are not run, and get it too.
  */
 export class PayloadTooLargeError extends RequestError {}
-/** 112: the `incr` / `decr` increment is not an integer. */
+/** 112: the `incr` / `decr` / `jincr` increment is not an integer. */
 export class InvalidIncrementError extends RequestError {}
 /** 113: a value is not between double quotes, something follows it, or the command has too many words. */
 export class InvalidValueFormatError extends RequestError {}
-/** 114: `jget`, `jset` or `jdel` with an invalid JSON Pointer, or `jdel` on the whole document. */
+/** 114: `jget`, `jset`, `jdel` or `jincr` with an invalid JSON Pointer, or `jdel` on the whole document. */
 export class InvalidPointerError extends RequestError {}
 /** 200: the key does not exist, was deleted or has expired. */
 export class KeyNotFoundError extends DataError {}
@@ -125,13 +125,13 @@ export class KeyNotFoundError extends DataError {}
 export class InvalidKeyError extends DataError {}
 /** 202: the value is longer than `MaxValueSize`. */
 export class ValueTooLargeError extends DataError {}
-/** 203: the value is empty. */
+/** 203: `user add` or `user passwd` with an empty password. A server that does not have `take` also refuses an empty value. */
 export class EmptyValueError extends DataError {}
-/** 204: `jsonOnly` is enabled and the value is not valid JSON. */
+/** 204: `jsonOnly` is enabled, or the command is `jset` or `jfind`, and the value is not valid JSON. */
 export class JsonOnlyError extends DataError {}
-/** 205: `incr` / `decr` on a value that is not a 64-bit integer; it is left unchanged. */
+/** 205: `incr` / `decr` / `jincr` on a value, or a field, that is not a 64-bit integer; it is left unchanged. */
 export class NotAnIntegerError extends DataError {}
-/** 206: `incr` / `decr` would leave the 64-bit integer range; the value is left unchanged. */
+/** 206: `incr` / `decr` / `jincr` would leave the 64-bit integer range; the value is left unchanged. */
 export class IntegerOverflowError extends DataError {}
 /** 207: `setnx` or `check` on an existing key. `setnx()` and `check()` resolve false instead; seen via `executeCommand()`. */
 export class KeyExistsError extends DataError {}
@@ -141,19 +141,21 @@ export class ValueMismatchError extends DataError {}
 export class ArchiveNotFoundError extends DataError {}
 /** 210: `restore`: the archive is unreadable or unsafe; the database is left unchanged. */
 export class InvalidArchiveError extends DataError {}
-/** 211: a `check` of a transaction failed, and nothing was applied. Read the values again and retry. */
+/** 211: a `check`, `setnx`, `cas` or `deleteIf` of a transaction failed, and nothing was applied. Read the values again and retry. */
 export class TransactionConflictError extends DataError {
-  /** The position of the failed `check` in the transaction, from 0. */
+  /** The position of the command that failed in the transaction, from 0. */
   get index(): number {
     return (this.response as { index: number }).index;
   }
 }
-/** 212: `jget`, `jset` or `jdel` on a value that is not JSON. */
+/** 212: `jget`, `jset`, `jdel` or `jincr` on a value that is not JSON. */
 export class NotJsonError extends DataError {}
-/** 213: the pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false. */
+/** 213: the pointer leads nowhere. `jget()` resolves its default instead, `jset()` and `jdel()` false; `jincr()` rejects with it. */
 export class PathNotFoundError extends DataError {}
 /** 214: `observe()` cannot resume, the server no longer has every change since that position: observe without `resume`, then read the keys again. */
 export class HistoryLostError extends DataError {}
+/** 215: `jfind` with a prefix and a pointer that the server's `JsonIndexes` does not have. */
+export class IndexNotFoundError extends DataError {}
 /** 300: wrong user or password, or the user is locked out for 60 s after 5 failures from this address. */
 export class AuthenticationError extends AccessError {}
 /** 301: the user's role does not allow this command, or the key is outside the user's `keyPrefix`. */
@@ -244,6 +246,7 @@ const BY_CODE: Record<number, typeof ZestError> = {
   212: NotJsonError,
   213: PathNotFoundError,
   214: HistoryLostError,
+  215: IndexNotFoundError,
   300: AuthenticationError,
   301: PermissionDeniedError,
   302: SessionRevokedError,

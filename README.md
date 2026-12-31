@@ -39,6 +39,7 @@ try {
   }
 
   const users = await client.getBy(Match.PREFIX, "user:", { limit: 100 });
+  const jobs = await client.take(Match.PREFIX, "job:", { limit: 10 }); // read and delete: a shared queue
 
   // Several commands in one round trip
   const p = client.pipeline();

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import * as zestdb from "../src/index.ts";
-import { buildFrame, decodeValue, parseReplies } from "../src/protocol.ts";
+import { buildFrame, decodeValue, encodeValue, parseEvent, parseReplies } from "../src/protocol.ts";
 import { FakeServer, PASSWORD, USER, reply } from "./fake-server.ts";
 
 // --- protocol ------------------------------------------------------------------------------------
@@ -19,6 +19,18 @@ describe("protocol", () => {
 
   test("token is sha256 of username and password", () => {
     assert.equal(zestdb.token("bob", "bob"), createHash("sha256").update("bobbob").digest("hex"));
+  });
+
+  test("values that are not UTF-8", () => {
+    const bytes = Buffer.from([0xff, 0x22, 0x61, 0xc3, 0xa9, 0x00]);
+    const command = `set é😀 ${zestdb.quote(encodeValue(bytes))}`;
+    const sent = Buffer.concat([Buffer.from('set é😀 "'), Buffer.from([0xff, 0x5c, 0x22, 0x61, 0xc3, 0xa9, 0x00, 0x22])]);
+    assert.deepEqual(buildFrame([command]).subarray(8), sent);
+    const [r] = parseReplies(Buffer.from('{"affectedRows":1,"code":0,"response":"/yJhw6kA","encoding":"base64"}\n'), 1)!;
+    assert.deepEqual(r!.response, bytes);
+    const line = Buffer.from('{"event":"set","key":"k","value":{"base64":"/yJhw6kA"},"seq":1}');
+    assert.deepEqual(parseEvent(line, false).value, bytes);
+    assert.deepEqual(parseEvent(line, true).value, bytes);
   });
 
   test("parseReplies waits for every reply", () => {
@@ -276,6 +288,50 @@ describe("client", () => {
     await assert.rejects(client.setnx("lock", "me", { ttl: 0 }), RangeError);
   });
 
+  test("take and jfind", async () => {
+    const { PREFIX } = zestdb.Match;
+    server.handle = () => reply(0, '[{"job:2":"b"},{"job:1":"{\\"n\\":1}"},{"job:0":{"base64":"/wA="}}]', 3);
+    const entries = { "job:2": "b", "job:1": { n: 1 }, "job:0": Buffer.from([0xff, 0]) };
+    const taken = await client.take(PREFIX, "job:");
+    assert.deepEqual(taken, entries);
+    assert.deepEqual(Object.keys(taken), Object.keys(entries));
+    assert.deepEqual(await client.jfind("job:", "/first name", 'B"ob'), entries);
+    await client.take(null, null, { limit: 3, after: "c", between: ["a", "z"], reverse: true });
+    await client.jfind("job:", "/n", 1, { limit: 2, after: "job:1", reverse: true });
+    await client.getBy(null, null, { between: ["a", "b"] });
+    await client.keys(PREFIX, "a", { between: ["a", "b"], reverse: true });
+    assert.deepEqual(server.commands, [
+      "take sw job: lim 1",
+      'jfind job: "/first name" "\\"B\\\\\\"ob\\""',
+      "take between a z lim 3 after c rev",
+      'jfind job: "/n" "1" lim 2 after job:1 rev',
+      "getby between a b",
+      "keys sw a between a b rev",
+    ]);
+    await assert.rejects(client.keys(null, null, { between: ["a", "b c"] }), RangeError);
+    await assert.rejects(client.take(PREFIX, "job:", { limit: 0 }), RangeError);
+  });
+
+  test("take gives the entries when a trigger fails", async () => {
+    server.handle = () => reply(600, '[{"job:1":"a"}]', 1);
+    await assert.rejects(client.take(zestdb.Match.PREFIX, "job:"), (err: zestdb.ZestError) => {
+      assert.ok(err instanceof zestdb.ScriptError);
+      assert.deepEqual(err.response, [{ "job:1": "a" }]);
+      return true;
+    });
+  });
+
+  test("getex and jincr", async () => {
+    const answers = [reply(0, "7", 1), reply(200), reply(0, "3", 1), reply(213)];
+    server.handle = () => answers.shift()!;
+    assert.equal(await client.getex("s", 60, { raw: true }), "7");
+    assert.equal(await client.getex("s", 60, { default: "?" }), "?");
+    assert.equal(await client.jincr("u", "/visits"), 3);
+    await assert.rejects(client.jincr("u", "/a/b", -5), zestdb.PathNotFoundError);
+    assert.deepEqual(server.commands, ["getex s 60", "getex s 60", 'jincr u "/visits" 1', 'jincr u "/a/b" -5']);
+    assert.equal(zestdb.errorForCode(215), zestdb.IndexNotFoundError);
+  });
+
   test("TTL forms build the right command", async () => {
     await client.set("a", "1", { ttl: 2 });
     const when = new Date(Date.UTC(2030, 0, 1));
@@ -380,6 +436,21 @@ describe("transaction", () => {
       return true;
     });
     assert.equal(await client.get("a"), null);
+  });
+
+  test("accepts every write of one key", async () => {
+    const transaction = client.transaction();
+    const pipeline = client.pipeline();
+    for (const queue of [transaction, pipeline] as zestdb.Transaction[]) {
+      queue.setnx("a", "1", { ttl: 5 }).cas("a", "1", "2").deleteIf("a", "2");
+      queue.incr("n", 2).decr("n").getex("n", 9, { raw: true });
+      queue.jset("j", "/a", 1).jincr("j", "/a", -1).jdel("j", "/a");
+      queue.expire("n", 5).expireat("n", 1).persist("n");
+    }
+    assert.equal(transaction.length, 12);
+    const commands = pipeline._take().map(([command]) => command);
+    await assert.rejects(transaction.execute(), zestdb.UnknownCommandError); // the fake server has no getex
+    assert.deepEqual(server.commands.at(-1)!.split("\n"), ["multi", ...commands]);
   });
 
   test("arguments are checked when queued", () => {
